@@ -2,9 +2,13 @@
 features on raw RGBA buffers and the summary schema. No adb here, so tools/tests covers it in CI."""
 from __future__ import annotations
 
+import datetime
 import json
+import math
+import random
 import re
 import struct
+import time
 import zlib
 
 SCHEMA_VERSION = 1
@@ -561,3 +565,532 @@ def results_row(summary: dict) -> str:
         f"`{summary['name']}`",
     ]
     return "| " + " | ".join(cells) + " |"
+
+
+# ---------------------------------------------------------------- phases (where a run's wall time goes)
+
+class PhaseLog:
+    """Wall time per named phase of a run. A phase runs from its begin() to the next begin() or end(). Sleeps
+    are booked by the caller: fixed ones (a wait of a set length whatever the phone does) and poll ones (the
+    pause between two looks at something the harness is waiting for)."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.t0 = clock()
+        self.items: list[dict] = []
+        self.current: dict | None = None
+
+    def begin(self, name: str, rep: int | None = None) -> None:
+        self.end()
+        self.current = {"name": name, "rep": rep, "start_s": round(self.clock() - self.t0, 2), "seconds": None,
+                        "fixed_sleep_s": 0.0, "poll_sleep_s": 0.0}
+
+    def end(self) -> None:
+        if self.current is not None:
+            item = self.current
+            item["seconds"] = round(self.clock() - self.t0 - item["start_s"], 2)
+            item["fixed_sleep_s"] = round(item["fixed_sleep_s"], 2)
+            item["poll_sleep_s"] = round(item["poll_sleep_s"], 2)
+            self.items.append(item)
+            self.current = None
+
+    def slept(self, seconds: float, fixed: bool = True) -> None:
+        if self.current is not None and seconds > 0:
+            self.current["fixed_sleep_s" if fixed else "poll_sleep_s"] += seconds
+
+    def block(self) -> dict:
+        self.end()
+        by_name: dict[str, dict] = {}
+        for item in self.items:
+            entry = by_name.setdefault(item["name"], {"count": 0, "seconds": 0.0, "fixed_sleep_s": 0.0, "poll_sleep_s": 0.0})
+            entry["count"] += 1
+            for key in ("seconds", "fixed_sleep_s", "poll_sleep_s"):
+                entry[key] = round(entry[key] + item[key], 2)
+        return {"total_s": round(self.clock() - self.t0, 2),
+                "fixed_sleep_s": round(sum(item["fixed_sleep_s"] for item in self.items), 2),
+                "poll_sleep_s": round(sum(item["poll_sleep_s"] for item in self.items), 2),
+                "by_name": by_name, "items": self.items}
+
+
+PHASE_ITEM_KEYS = ("name", "rep", "start_s", "seconds", "fixed_sleep_s", "poll_sleep_s")
+
+
+def validate_phases(block) -> list[str]:
+    if not isinstance(block, dict):
+        return ["phases is not an object"]
+    problems = [f"phases.{key} missing" for key in ("total_s", "fixed_sleep_s", "poll_sleep_s", "by_name", "items") if key not in block]
+    for index, item in enumerate(block.get("items") or []):
+        problems += [f"phases.items[{index}].{key} missing" for key in PHASE_ITEM_KEYS if key not in item]
+        if not problems and item["fixed_sleep_s"] + item["poll_sleep_s"] > item["seconds"] + 0.5:
+            problems.append(f"phases.items[{index}] slept longer than it lasted")
+    return problems
+
+
+# ---------------------------------------------------------------- what a switch change costs
+
+SESSION, LAUNCH, NONE = "session", "launch", "none"
+LEVEL_ORDER = {NONE: 0, LAUNCH: 1, SESSION: 2}
+
+# When a saved experiment takes effect: "session" is read when the session starts (Experiments.session, the
+# session's own env, droiddeck-session), "launch" is read by droiddeck-game-env at every game launch. A switch with
+# parts at both levels is "session". None is re-read by a running game. docs/research/bench-devloop-1.md has the
+# source line for each.
+EXPERIMENT_LEVEL = {
+    "godot-render": LAUNCH, "warmup": SESSION, "all": SESSION, "compat-quiet": SESSION, "memory": SESSION,
+    "adpf-all": SESSION, "two-frames": SESSION, "layer-fence": SESSION, "sched": LAUNCH, "one-limiter": LAUNCH,
+    "native-hz": LAUNCH, "quick-tap": SESSION, "fex-codegen": LAUNCH, "fex-memcpy-tso": LAUNCH,
+    "fex-vector-tso": LAUNCH, "fex-tso": LAUNCH, "fex-fast": LAUNCH, "dotnet-trace": LAUNCH, "dotnet-gen0": LAUNCH,
+    "dotnet-gc-stock": LAUNCH, "fex-kestrel": SESSION, "fex-stats": SESSION, "wayland-present": LAUNCH,
+    "vk-count": LAUNCH, "native-inventory": LAUNCH, "free-memory": SESSION, "hybris-index": LAUNCH, "fex-l1": LAUNCH,
+    "hybris-index-session": SESSION, "native-engine": LAUNCH, "dxvk-arm64ec": LAUNCH, "composite-timing": SESSION,
+    "dotnet-r2r": LAUNCH, "fex-code-buffer": LAUNCH, "fex-sample": SESSION, "dotnet-r2r-generics": LAUNCH,
+    "dotnet-r2r-bubble": LAUNCH, "fps-30": LAUNCH, "webhelper-trim": LAUNCH, "fex-smaps": SESSION,
+    "godot-verbose": LAUNCH, "godot-render-thread": LAUNCH, "tex-astc": LAUNCH, "tex-half": LAUNCH,
+    "fex-trim": LAUNCH, "fex-cache-keep": LAUNCH, "pe-align": LAUNCH, "vk-blocks-64": LAUNCH, "native-r2r": LAUNCH,
+    "present-dmabuf": LAUNCH, "bridge-default": SESSION, "pad-idle-reports": SESSION, "hints-idle": SESSION,
+    "zram-game-late": SESSION,
+}
+# The route buttons and env lines (droiddeckctl env set) are read when the session starts; a pushed file
+# replaces something a game process has mapped, so it needs that process gone.
+OTHER_LEVEL = {"route": SESSION, "env": SESSION, "path": LAUNCH, "push": LAUNCH}
+
+
+def switch_id(tag: str) -> str:
+    return tag[len("setting-exp-"):] if tag.startswith("setting-exp-") else tag
+
+
+def apply_level(tag: str) -> str:
+    """A switch the table does not know is treated as session-level: the expensive, always-correct answer."""
+    return EXPERIMENT_LEVEL.get(switch_id(tag), SESSION)
+
+
+def plan_change(current: dict | None, wanted: dict) -> tuple[str, list[str]]:
+    """What must be restarted to get from the configuration that is running to the one asked for.
+    Both are {"path", "route", "switches": {id: "On"|"Off"}, "env": [lines], "pushes": {guest path: sha256},
+    "game_running": bool}; current also has "baseline": {id: state before the bench touched it}. A switch
+    the current run set and the wanted one does not mention goes back to its baseline."""
+    if current is None:
+        return SESSION, ["no session of this mode's own is running"]
+    reasons: list[tuple[str, str]] = []
+    if current.get("route") != wanted.get("route"):
+        reasons.append((OTHER_LEVEL["route"], f"route {current.get('route')} -> {wanted.get('route')}"))
+    if sorted(current.get("env") or []) != sorted(wanted.get("env") or []):
+        reasons.append((OTHER_LEVEL["env"], "env lines differ"))
+    if current.get("path") != wanted.get("path"):
+        reasons.append((OTHER_LEVEL["path"], f"path {current.get('path')} -> {wanted.get('path')}"))
+    have = {switch_id(tag): state for tag, state in (current.get("switches") or {}).items()}
+    baseline = {switch_id(tag): state for tag, state in (current.get("baseline") or {}).items()}
+    want = {switch_id(tag): state for tag, state in (wanted.get("switches") or {}).items()}
+    for tag in sorted(set(have) | set(want)):
+        target = want.get(tag, baseline.get(tag, have.get(tag)))
+        now = have.get(tag, baseline.get(tag))
+        if tag in want and tag not in have and tag not in baseline:
+            reasons.append((apply_level(tag), f"{tag} -> {target} (state unknown)"))
+        elif target != now:
+            reasons.append((apply_level(tag), f"{tag} {now} -> {target}"))
+    if (current.get("pushes") or {}) != (wanted.get("pushes") or {}):
+        reasons.append((OTHER_LEVEL["push"], "pushed files differ"))
+    if not current.get("game_running"):
+        reasons.append((LAUNCH, "the game is not running"))
+    level = max((item[0] for item in reasons), key=LEVEL_ORDER.get, default=NONE)
+    return level, [f"{item[0]}: {item[1]}" for item in reasons]
+
+
+def parse_arm(text: str) -> dict:
+    """An arm of --mode confirm: words separated by spaces or commas. `tag` turns an experiment on, `-tag` off,
+    `KEY=VALUE` is a session env line, `path:native|proton` and `route:panvk|bridge|venus` replace --path/--route."""
+    arm: dict = {"on": [], "off": [], "env": [], "path": None, "route": None}
+    for word in re.split(r"[\s,]+", text.strip()):
+        if not word:
+            continue
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word):
+            arm["env"].append(word)
+        elif word.startswith("path:") and word[5:] in ("native", "proton"):
+            arm["path"] = word[5:]
+        elif word.startswith("route:") and word[6:] in ("panvk", "bridge", "venus"):
+            arm["route"] = word[6:]
+        elif re.fullmatch(r"-[a-z0-9][a-z0-9-]*", word):
+            arm["off"].append(word[1:])
+        elif re.fullmatch(r"[a-z0-9][a-z0-9-]*", word):
+            arm["on"].append(word)
+        else:
+            raise ValueError(f"cannot read arm word {word!r}")
+    both = set(arm["on"]) & set(arm["off"])
+    if both:
+        raise ValueError(f"both on and off: {sorted(both)}")
+    return arm
+
+
+# ---------------------------------------------------------------- pushed files, script length, checks
+
+PUSH_FORBIDDEN = ("/steamapps/", "/userdata/", "/compatdata/", "slaythespire", "/remote/", "/saves/", ".save",
+                  "remotecache", "/pfx/", ".vdf", ".bench-orig")
+
+
+def push_target_problem(path: str) -> str | None:
+    """Why a guest path may not be replaced by --push-file, or None. Engine and overlay files only: nothing
+    under Steam's library, its userdata, a Wine prefix or the game's own data folder."""
+    if not re.fullmatch(r"/[A-Za-z0-9._+/-]+", path) or path.endswith("/"):
+        return "not a plain absolute file path"
+    if any(part in ("", ".", "..") for part in path.split("/")[1:]):
+        return "has an empty, '.' or '..' part"
+    lowered = path.lower()
+    for word in PUSH_FORBIDDEN:
+        if word in lowered:
+            return f"looks like a game or save file ({word})"
+    return None
+
+
+def parse_push(spec: str) -> tuple[str, str]:
+    local, sep, guest = spec.rpartition(":")
+    if not sep or not local or not guest:
+        raise ValueError(f"--push-file takes LOCAL:GUEST_PATH, not {spec!r}")
+    problem = push_target_problem(guest)
+    if problem:
+        raise ValueError(f"--push-file {guest}: {problem}")
+    return local, guest
+
+
+def truncate_steps(steps: list[dict], turns: int | None) -> list[dict]:
+    """The script up to and including its Nth End Turn (None or 0: all of it)."""
+    if not turns:
+        return list(steps)
+    out = []
+    seen = 0
+    for step in steps:
+        out.append(step)
+        if step.get("kind") == "end_turn":
+            seen += 1
+            if seen == turns:
+                return out
+    if seen < turns:
+        raise ValueError(f"the script has {seen} turns, not {turns}")
+    return out
+
+
+def script_seconds(steps: list[dict], press_s: float = 0.1, check_s: float = 0.9) -> float:
+    """About how long the scripted steps take to play (presses, settle times, check screenshots)."""
+    total = 0.0
+    for step in steps:
+        pads = len(step.get("pads", []))
+        total += pads * press_s + max(0, pads - 1) * step.get("between_ms", 0) / 1000.0
+        total += (step.get("settle_ms", 0) + step.get("pause_ms", 0)) / 1000.0
+        if step.get("expect_enemy_hp") is not None or step.get("expect_hand"):
+            total += check_s
+    return round(total, 1)
+
+
+def offline_evidence(texts: list[str], launched_local: str | None = None, slack_s: int = 120) -> dict:
+    """From a pulled session archive: Lanner's own setting line (`steam_offline=true`), Steam's last `Start offline - N`
+    and its `[date time] User is offline` lines, the last of which must not be older than the game launch
+    (launched_local, the phone's `date '+%F %T'` at the launch request; Steam's logs keep earlier sessions)."""
+    joined = "\n".join(texts)
+    setting = re.findall(r"^steam_offline=(\w+)", joined, re.M)
+    start = re.findall(r"Start offline - (\d)", joined)
+    users = sorted(re.findall(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] User is offline", joined))
+    problems = []
+    if not setting or setting[-1] != "true":
+        problems.append(f"steam_offline={setting[-1] if setting else 'missing'}")
+    if not start or start[-1] != "1":
+        problems.append(f"Steam's last 'Start offline' line: {start[-1] if start else 'none'}")
+    if not users:
+        problems.append("no 'User is offline' line")
+    elif launched_local:
+        limit = datetime.datetime.strptime(launched_local, "%Y-%m-%d %H:%M:%S") - datetime.timedelta(seconds=slack_s)
+        if datetime.datetime.strptime(users[-1], "%Y-%m-%d %H:%M:%S") < limit:
+            problems.append(f"the last 'User is offline' line ({users[-1]}) is older than the game launch ({launched_local})")
+    return {"setting": setting[-1] if setting else None, "start_offline_last": start[-1] if start else None,
+            "user_is_offline_last": users[-1] if users else None, "launched_local": launched_local,
+            "ok": not problems, "problems": problems}
+
+
+def reps_identical(reps: list[dict]) -> list[str]:
+    """Every repetition must have played the same fight: the same cards in the same order, the same enemy
+    moves and the same health checks. Returns what differs from the first repetition."""
+    problems = []
+    if not reps:
+        return problems
+    first = reps[0]
+    for rep in reps[1:]:
+        for key in ("cards", "monster_moves"):
+            if first.get(key) is not None and rep.get(key) is not None and rep[key] != first[key]:
+                problems.append(f"rep {rep.get('index')}: {key} {rep[key]} differ from rep {first.get('index')}: {first[key]}")
+        a, b = first.get("enemy_hp_checks") or [], rep.get("enemy_hp_checks") or []
+        if len(a) != len(b) or any((x is None) != (y is None) or (x is not None and abs(x - y) > 0.035) for x, y in zip(a, b)):
+            problems.append(f"rep {rep.get('index')}: enemy health checks {b} differ from {a}")
+    return problems
+
+
+# ---------------------------------------------------------------- repeats: spread and A/B intervals
+
+CONFIRM_SEED = 20261128
+CONFIRM_METRICS = ("anim_p99_ms", "press_p50_ms", "over50_per_min", "anim_fps", "mem_available_mb")
+# How repeats of a metric are compared. "log": differences of log(value), reported as a percent change;
+# "log1p": the same on log(1 + value), for a count that can be 0; "abs": plain differences in the metric's unit.
+METRIC_SCALE = {"anim_p99_ms": "log", "press_p50_ms": "log", "over50_per_min": "log1p", "anim_fps": "abs",
+                "mem_available_mb": "abs"}
+LOG_FIELD = {"anim_p99_ms": "log_anim_p99", "press_p50_ms": "log_press_p50", "over50_per_min": "log1p_over50"}
+# Pooled run-to-run sd of log(animation p99) over the five native + bridge pairs of labs 1 to 3 (5.3 %).
+NOISE_SD_LOG_P99 = 0.052
+
+
+def to_scale(value, scale: str):
+    if value is None:
+        return None
+    if scale == "log":
+        return math.log(value) if value > 0 else None
+    if scale == "log1p":
+        return math.log1p(value) if value >= 0 else None
+    return float(value)
+
+
+def percent(delta: float) -> float:
+    """A difference of logs as a percent change: exp(delta) - 1."""
+    return round((math.exp(delta) - 1.0) * 100.0, 2)
+
+
+def spread(values: list[float]) -> dict:
+    values = [float(value) for value in values if value is not None]
+    if not values:
+        return {"n": 0, "mean": None, "median": None, "sd": None, "min": None, "max": None, "range": None}
+    ordered = sorted(values)
+    count = len(ordered)
+    centre = sum(ordered) / count
+    middle = ordered[count // 2] if count % 2 else (ordered[count // 2 - 1] + ordered[count // 2]) / 2.0
+    sd = math.sqrt(sum((value - centre) ** 2 for value in ordered) / (count - 1)) if count > 1 else None
+    return {"n": count, "mean": round(centre, 3), "median": round(middle, 3), "sd": None if sd is None else round(sd, 3),
+            "min": ordered[0], "max": ordered[-1], "range": round(ordered[-1] - ordered[0], 3)}
+
+
+def pooled_sd(groups: list[list[float]], scale: str = "abs") -> tuple[float | None, int]:
+    """Standard deviation within groups of same-configuration repeats, on the metric's scale, and its degrees of
+    freedom."""
+    total = 0.0
+    freedom = 0
+    for group in groups:
+        group = [to_scale(value, scale) for value in group]
+        group = [value for value in group if value is not None]
+        if len(group) < 2:
+            continue
+        centre = sum(group) / len(group)
+        total += sum((value - centre) ** 2 for value in group)
+        freedom += len(group) - 1
+    return (round(math.sqrt(total / freedom), 4 if scale != "abs" else 3) if freedom else None), freedom
+
+
+def bootstrap_diff_ci(a_pairs: list[list[float]], b_pairs: list[list[float]], seed: int = CONFIRM_SEED,
+                      draws: int = 10000, level: float = 0.95, scale: str = "abs") -> dict:
+    """B minus A over interleaved pairs: a_pairs[i] and b_pairs[i] are the repetitions of pair i, in the metric's
+    own unit. The values are put on `scale` first, so on "log" the statistic is the mean over pairs of
+    mean(log B) - mean(log A) and `percent` is exp(diff) - 1 (on "log1p", of 1 + value). Two-stage percentile
+    bootstrap (pairs with replacement, then each arm's repetitions inside a drawn pair) from a fixed seed, so
+    the same values always give the same interval. With one repetition per arm it is the paired bootstrap of
+    the per-pair differences. `raw_diff` is the plain difference of the arms' means in the metric's unit."""
+    if len(a_pairs) != len(b_pairs) or not a_pairs or any(not a or not b for a, b in zip(a_pairs, b_pairs)):
+        raise ValueError("every pair needs at least one value in each arm")
+    centre = lambda values: sum(values) / len(values)
+    raw = centre([centre(b) - centre(a) for a, b in zip(a_pairs, b_pairs)])
+    a_pairs = [[to_scale(value, scale) for value in group] for group in a_pairs]
+    b_pairs = [[to_scale(value, scale) for value in group] for group in b_pairs]
+    if any(value is None for group in a_pairs + b_pairs for value in group):
+        raise ValueError(f"a value cannot be put on the {scale} scale")
+    count = len(a_pairs)
+    point = centre([centre(b) - centre(a) for a, b in zip(a_pairs, b_pairs)])
+    generator = random.Random(seed)
+    results = []
+    for _ in range(draws):
+        total = 0.0
+        for _pair in range(count):
+            index = generator.randrange(count)
+            a, b = a_pairs[index], b_pairs[index]
+            total += (centre([b[generator.randrange(len(b))] for _ in b]) - centre([a[generator.randrange(len(a))] for _ in a]))
+        results.append(total / count)
+    results.sort()
+    tail = (1.0 - level) / 2.0
+    low = results[int(tail * draws)]
+    high = results[min(draws - 1, int((1.0 - tail) * draws))]
+    degenerate = results[-1] - results[0] < 1e-9
+    digits = 3 if scale == "abs" else 4
+    out = {"scale": scale, "diff": round(point, digits), "low": round(low, digits), "high": round(high, digits),
+           "raw_diff": round(raw, 3), "level": level, "pairs": count, "reps": [len(a) for a in a_pairs], "seed": seed,
+           "draws": draws, "degenerate": degenerate, "excludes_zero": (not degenerate) and (low > 0 or high < 0)}
+    if scale != "abs":
+        out.update(percent=percent(point), percent_low=percent(low), percent_high=percent(high))
+    return out
+
+
+def detectable(sd: float, pairs: int, scale: str = "abs") -> dict:
+    """What B minus A must be for `pairs` interleaved pairs to see it, given the run-to-run standard deviation of
+    one arm on the metric's scale: the difference a 95 % interval just excludes 0 at, and the one found four
+    times in five. On a log scale the two are also given as percent changes (the size of an increase; a
+    decrease of the same log size is exp(-x) - 1, slightly smaller). Repetitions inside a launch are not
+    counted as extra pairs (how much they help is not known yet)."""
+    error = sd * math.sqrt(2.0 / pairs)
+    digits = 2 if scale == "abs" else 4
+    out = {"pairs": pairs, "scale": scale, "se": round(error, digits), "excludes_zero_from": round(1.96 * error, digits),
+           "power80_from": round(2.8 * error, digits)}
+    if scale != "abs":
+        out.update(excludes_zero_from_percent=percent(1.96 * error), power80_from_percent=percent(2.8 * error))
+    return out
+
+
+def confirm_decision(interval: dict, pairs: int, min_pairs: int, max_pairs: int, floor_sd: float | None) -> dict:
+    """The stopping rule of --mode confirm on the difference of log(animation-window p99): stop as "different" when
+    the interval excludes 0, from min_pairs on, and the difference also clears what the earlier noise floor
+    (floor_sd, one arm's run-to-run standard deviation of log p99) allows for that many pairs; otherwise go on
+    to max_pairs. interval["diff"] and floor_sd are both in log units. The second condition is there because a bootstrap interval over three to six values that is
+    looked at after every pair excludes 0 by chance about one time in three."""
+    beyond = None
+    if floor_sd is not None:
+        beyond = abs(interval["diff"]) >= 1.96 * floor_sd * math.sqrt(2.0 / pairs)
+    if interval["excludes_zero"] and pairs >= min_pairs and beyond in (True, None):
+        return {"stop": True, "why": "interval excludes 0", "verdict": "different", "beyond_noise_floor": beyond}
+    if pairs >= max_pairs:
+        verdict = "no difference shown"
+        if interval["excludes_zero"]:
+            verdict = "interval excludes 0 but the difference is inside the earlier noise floor"
+        return {"stop": True, "why": "max pairs", "verdict": verdict, "beyond_noise_floor": beyond}
+    why = "interval includes 0"
+    if interval["excludes_zero"]:
+        why = "fewer than min pairs" if pairs < min_pairs else "inside the earlier noise floor"
+    return {"stop": False, "why": why, "verdict": None, "beyond_noise_floor": beyond}
+
+
+NOISE_MARK = "<!-- noise-floor lines are added above this line -->"
+NOISE_PREFIX = "- noise-floor"
+
+
+def noise_floor_line(date: str, build: str, config: str, source: str, groups: dict[str, list[list[float]]], note: str) -> str:
+    """One line of RESULTS.md's "Noise floor" list. groups is {metric: [[same-configuration repeats in the metric's
+    unit], ...]} for CONFIRM_METRICS. Each metric's pooled standard deviation is given on its own scale: log
+    ones as the sd of the logs and as a percent, the others in their unit; then what one, three and six pairs
+    can see in the animation p99, in percent."""
+    cells = [NOISE_PREFIX, date, str(build)[:7], config, source]
+    p99_sd, freedom = pooled_sd(groups.get("anim_p99_ms") or [], "log")
+    repeats = sum(len(group) for group in groups.get("anim_p99_ms") or [])
+    cells.append(f"n={repeats} in {len(groups.get('anim_p99_ms') or [])} groups (df {freedom})")
+    names = {"anim_p99_ms": "log anim p99", "press_p50_ms": "log press p50", "over50_per_min": "log1p over-50",
+             "anim_fps": "fps", "mem_available_mb": "MemAvailable"}
+    for metric in CONFIRM_METRICS:
+        scale = METRIC_SCALE[metric]
+        value, _ = pooled_sd(groups.get(metric) or [], scale)
+        if value is None:
+            cells.append(f"{names[metric]} sd n/a")
+        elif scale != "abs":
+            cells.append(f"{names[metric]} sd {value:.3f} ({percent(value):.1f} %)")
+        else:
+            cells.append(f"{names[metric]} sd {round(value) if metric == 'mem_available_mb' else round(value, 2)}"
+                         + (" MB" if metric == "mem_available_mb" else ""))
+    if p99_sd:
+        cells.append("p99 seen from " + " / ".join(f"{detectable(p99_sd, pairs, 'log')['excludes_zero_from_percent']:.1f}"
+                                                   for pairs in (1, 3, 6)) + " % with 1 / 3 / 6 pairs")
+    else:
+        cells.append("p99 floor n/a")
+    cells.append(f"`{note}`")
+    return " | ".join(cells)
+
+
+def insert_noise_line(text: str, line: str) -> str:
+    """RESULTS.md with the line added to its noise-floor list (the list is created before the standard rows'
+    heading when it is not there, so run.py's appended table rows stay at the end of the file)."""
+    if NOISE_MARK in text:
+        return text.replace(NOISE_MARK, line + "\n" + NOISE_MARK, 1)
+    section = ("## Noise floor\n\nRun-to-run spread of same-configuration repeats (format in `tools/bench/README.md`).\n\n"
+               + line + "\n" + NOISE_MARK + "\n\n")
+    heading = "## Standard bench rows"
+    if heading in text:
+        return text.replace(heading, section + heading, 1)
+    return text.rstrip("\n") + "\n\n" + section
+
+
+def rep_metrics(rep: dict) -> dict:
+    """One fight's values of CONFIRM_METRICS in their own units, and the log fields of the log-scale ones."""
+    animation = (rep.get("frames") or {}).get("animation") or {}
+    press = ((rep.get("latency") or {}).get("toScreen") or {}).get("p50Ms")
+    out = {"anim_p99_ms": animation.get("p99"), "press_p50_ms": press,
+           "over50_per_min": animation.get("over50_per_min"), "anim_fps": animation.get("fps") or None,
+           "mem_available_mb": (rep.get("memory") or {}).get("MemAvailable_mb")}
+    for metric, field in LOG_FIELD.items():
+        value = to_scale(out[metric], METRIC_SCALE[metric])
+        out[field] = None if value is None else round(value, 4)
+    return out
+
+
+def geometric_mean(values: list[float]) -> float | None:
+    logs = [math.log(value) for value in values if value is not None and value > 0]
+    return round(math.exp(sum(logs) / len(logs)), 2) if logs else None
+
+
+CONFIRM_MARK = "<!-- confirm rows are added above this line -->"
+CONFIRM_HEADER = ("| Date (UTC) | Build | Path | A (control) | B | Pairs x fights | Animation p99 A / B ms (geometric mean) | "
+                  "p99 % vs control [95 %] | Press-to-screen p50 % vs control | Over 50 ms % vs control (1 + per min) | "
+                  "fps B - A | MemAvailable B - A MB | Verdict | Note |")
+
+
+def confirm_row(summary: dict) -> str:
+    """One row of RESULTS.md's "Confirm rows" table from a --mode confirm summary."""
+    intervals = summary["intervals"]
+
+    def share(metric: str) -> str:
+        ci = intervals.get(metric)
+        return "not measured" if not ci else f"{ci['percent']:+.1f} % [{ci['percent_low']:+.1f}, {ci['percent_high']:+.1f}]"
+
+    def plain(metric: str) -> str:
+        ci = intervals.get(metric)
+        return "n/a" if not ci else f"{ci['diff']:+g} [{ci['low']:+g}, {ci['high']:+g}]"
+    flat = lambda groups: [value for group in groups for value in group]
+    means = [geometric_mean(flat(summary["values"]["anim_p99_ms"][key])) for key in ("a", "b")]
+    cells = [summary["started_utc"][:10], str(summary.get("build") or "?")[:7], f"{summary['path'].capitalize()}, {summary['route']}",
+             f"`{summary['a'].get('text') or 'as is'}`", f"`{summary['b'].get('text') or 'as is'}`",
+             f"{summary['pairs']} x {summary['reps_per_arm']}", f"{means[0]} / {means[1]}", share("anim_p99_ms"),
+             share("press_p50_ms"), share("over50_per_min"), plain("anim_fps"), plain("mem_available_mb"),
+             str(summary["decision"].get("verdict")), f"`{summary['name']}`"]
+    return "| " + " | ".join(cells) + " |"
+
+
+def insert_confirm_row(text: str, row: str) -> str:
+    """RESULTS.md with the row added to its "Confirm rows" table (created before the standard rows' heading when
+    it is not there)."""
+    if CONFIRM_MARK in text:
+        return text.replace(CONFIRM_MARK, row + "\n" + CONFIRM_MARK, 1)
+    section = ("## Confirm rows\n\nOne row per `--mode confirm` campaign: B against A (the control). The percent columns are "
+               "exp(mean difference of logs) - 1 with the 95 % bootstrap interval; columns in `tools/bench/README.md`.\n\n"
+               + CONFIRM_HEADER + "\n" + "|---" * (CONFIRM_HEADER.count("|") - 1) + "|\n" + row + "\n" + CONFIRM_MARK + "\n\n")
+    heading = "## Standard bench rows"
+    if heading in text:
+        return text.replace(heading, section + heading, 1)
+    return text.rstrip("\n") + "\n\n" + section
+
+
+def validate_screen(summary: dict) -> list[str]:
+    """The keys --mode screen adds to a schema-1 summary."""
+    problems = validate_phases(summary.get("phases"))
+    if summary.get("mode") != "screen":
+        problems.append("mode")
+    if not isinstance(summary.get("reps"), list):
+        return problems + ["reps missing"]
+    for index, rep in enumerate(summary["reps"]):
+        problems += [f"reps[{index}].{key} missing" for key in ("index", "rep_in_launch", "warmup", "frames", "steps", "window_ms") if key not in rep]
+    if not isinstance(summary.get("spread"), dict):
+        problems.append("spread missing")
+    else:
+        problems += [f"spread.{metric} missing" for metric in CONFIRM_METRICS if metric not in summary["spread"]]
+    if not isinstance(summary.get("spread_log"), dict):
+        problems.append("spread_log missing")
+    else:
+        problems += [f"spread_log.{field} missing" for field in LOG_FIELD.values() if field not in summary["spread_log"]]
+    for key in ("reuse", "pushed_files", "identical"):
+        if key not in summary:
+            problems.append(f"{key} missing")
+    return problems
+
+
+def validate_confirm(summary: dict) -> list[str]:
+    problems = [f"missing {key}" for key in ("schema", "mode", "name", "started_utc", "a", "b", "pairs", "values", "log_values", "intervals",
+                                              "decision", "spread", "spread_log", "seed", "share", "ok", "notes") if key not in summary]
+    if summary.get("mode") != "confirm":
+        problems.append("mode")
+    for metric in CONFIRM_METRICS:
+        if metric not in (summary.get("intervals") or {}):
+            problems.append(f"intervals.{metric} missing")
+    return problems
