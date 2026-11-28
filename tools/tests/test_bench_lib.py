@@ -96,6 +96,18 @@ class ParsersTest(unittest.TestCase):
         self.assertEqual(rows[0], {"process": "sts2", "thread": "sts2", "cpu_pct": 60.0})
         self.assertEqual(benchlib.top_by_process(rows), {"sts2": 65.0, "surfaceflinger": 2.0})
 
+    def test_top_leaves_out_a_process_charged_over_one_core(self):
+        head = "Tasks: 1\n  PID   TID %CPU CMD             NAME\n"
+        text = (head + "  10    10 99.0 sts2            sts2\n"
+                + head + "  10    10 50.0 sts2            sts2\n  30    31  2.0 lmk-risk        app\n"
+                + head + "  10    10 70.0 sts2            sts2\n  30    31  138 lmk-risk        app\n  30    32 40.0 battery-sysfs   app\n"
+                + head + "  10    10 60.0 sts2            sts2\n  30    31  4.0 lmk-risk        app\n")
+        rows = {(row["process"], row["thread"]): row["cpu_pct"] for row in benchlib.parse_top(text)}
+        self.assertEqual(rows, {("sts2", "sts2"): 60.0, ("app", "lmk-risk"): 3.0})
+        text = (head + head + "  30    31  2.0 lmk-risk        app\n" + head + "  30    31  4.0 lmk-risk        app\n"
+                + head + "  30    31 60.0 lmk-risk        app\n  30    32 50.0 battery-sysfs   app\n" + head + "  30    31  6.0 lmk-risk        app\n")
+        self.assertEqual(benchlib.parse_top(text), [{"process": "app", "thread": "lmk-risk", "cpu_pct": 4.0}])
+
     def test_engine_counter_and_game_log(self):
         line = ("native_compat: frame split 10.0s 600 frames 60.0 fps | per frame: process peak 13.31 ms, physics peak 1.93 ms, "
                 "spine update 0.13 ms (signals 0.01 ms), spine draw 3.23 ms, main thread cpu 6.30 ms (busy 37%)\n")

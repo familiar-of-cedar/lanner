@@ -45,3 +45,16 @@ the fight before the one row here (`docs/research/mali-10a-fight-1.md`, section 
 | 2026-11-28 | c56cc02 | Proton, bridge | fight | 52.5 | 114.2 | 51.2 | 122.2 | 161.7 / 85.6 | 94.8 / 149.4 ms (n=50) | 475 MB | 1072 MB + 1002 MB dma-buf | `lab2-fight-proton-bridge-1` |
 | 2026-11-28 | c56cc02 | Native, panvk, `present-dmabuf` | fight | 59.7 | 29.0 | 59.7 | 30.5 | 32.1 / 8.0 | 83.3 / 101.5 ms (n=50) | 520 MB | 2810 MB + 448 MB dma-buf | `lab2-fight-native-panvk-dmabuf-1` |
 | 2026-11-28 | c56cc02 | Native, bridge | menu | 60.0 | 21.3 | n/a | n/a | n/a | 81.1 / 132.7 ms (n=50) | 1795 MB | 1155 MB + 999 MB dma-buf | `lab2-menu-native-bridge-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge | fight | 58.8 | 32.7 | 58.5 | 37.2 | 40.2 / 13.4 | 89.5 / 120.1 ms (n=50) | 1153 MB | 1126 MB + 937 MB dma-buf | `lab3-control-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `zram-game-late` | fight | 59.0 | 33.2 | 58.8 | 35.7 | 42.7 / 9.3 | 88.8 / 114.9 ms (n=50) | 1141 MB | 1146 MB + 947 MB dma-buf | `lab3-zram-late-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `pad-idle-reports`, `hints-idle`, `zram-game-late` | fight | 58.8 | 32.6 | 58.6 | 34.4 | 40.0 / 10.7 | 90.1 / 104.6 ms (n=50) | 960 MB | 1121 MB + 1199 MB dma-buf | `lab3-all-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `pad-idle-reports` | fight | 58.7 | 34.8 | 58.5 | 36.6 | 49.5 / 12.0 | 88.2 / 118.1 ms (n=50) | 944 MB | 1103 MB + 1204 MB dma-buf | `lab3-pad-idle-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `zram-game-late` | fight | 58.8 | 34.7 | 58.6 | 35.8 | 46.8 / 10.7 | 89.1 / 121.3 ms (n=50) | 1056 MB | 1161 MB + 958 MB dma-buf | `lab3-zram-late-2` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `pad-idle-reports`, `hints-idle`, `zram-game-late` | fight | 58.8 | 35.1 | 58.6 | 36.0 | 48.1 / 12.0 | 89.6 / 122.5 ms (n=50) | 821 MB | 1131 MB + 1213 MB dma-buf | `lab3-all-2` |
+| 2026-11-28 | d1ddd2b | Native, bridge | fight | 58.6 | 34.6 | 58.3 | 36.0 | 48.1 / 16.0 | 90.5 / 106.0 ms (n=50) | 802 MB | 1148 MB + 1224 MB dma-buf | `lab3-control-2` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `VKBRIDGE_STATS=10` | fight | 59.0 | 34.6 | 58.8 | 35.8 | 46.8 / 12.0 | 87.5 / 119.4 ms (n=50) | 1167 MB | 1071 MB + 968 MB dma-buf | `lab3-bridge-stats-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge, Safe mode off | fight | 59.0 | 34.2 | 58.9 | 36.4 | 48.0 / 9.3 | 87.7 / 107.3 ms (n=50) | 992 MB | 1126 MB + 978 MB dma-buf | `lab3-safe-off-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge | fight | 58.8 | 34.2 | 58.6 | 37.4 | 48.0 / 13.3 | 90.3 / 111.6 ms (n=50) | 1011 MB | 1125 MB + 1008 MB dma-buf | `lab3-control-3` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `zram-game-late` | fight | 59.0 | 34.1 | 58.8 | 36.0 | 46.7 / 9.3 | 89.3 / 107.2 ms (n=50) | 954 MB | 1152 MB + 1015 MB dma-buf | `lab3-zram-late-3` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `zram-game-late`, `hints-idle` | menu | 60.0 | 20.7 | n/a | n/a | n/a | 84.4 / 102.2 ms (n=50) | 1289 MB | 1108 MB + 930 MB dma-buf | `lab3-menu-native-bridge-1` |
+| 2026-11-28 | d1ddd2b | Native, bridge, `zram-game-late`, `hints-idle`, cap 120, 30 min standing in the fight (by hand, not `run.py`) | fight (idle) | 83.2 | 16.8 | n/a | n/a | 0.5 / 0.0 | n/a | 1266 to 1380 MB | n/a | `~/projects/droiddeck/output/lab3/S/soak` |
