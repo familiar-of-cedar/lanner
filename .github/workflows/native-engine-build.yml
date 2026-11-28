@@ -22,6 +22,7 @@ on:
       - 'tools/native-engine/r2r-check/**'
       - 'tools/native-engine/patches/**'
       - 'tools/native-engine/batchtest/**'
+      - 'tools/native-engine/inputtest/**'
       - 'tools/native-engine/replay/**'
       - 'tools/linuxfs/overlay/usr/local/bin/droiddeck-native-godot'
       - 'tools/tests/test_native_godot.py'
@@ -133,6 +134,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/native-engine/patches/main_rendering_method_env.py" ~/godot-src
           python3 "$GITHUB_WORKSPACE/tools/native-engine/patches/logger_time_prefix.py" ~/godot-src
           python3 "$GITHUB_WORKSPACE/tools/native-engine/patches/x11_steam_game.py" ~/godot-src
+          python3 "$GITHUB_WORKSPACE/tools/native-engine/patches/input_same_frame.py" ~/godot-src  # off unless DROIDDECK_NATIVE_INPUT_FLUSH or the input-same-frame experiment asks
           python3 "$GITHUB_WORKSPACE/tools/native-engine/patches/canvas_poly_batch.py" ~/godot-src  # before the census, which labels its batch starts
           python3 "$GITHUB_WORKSPACE/tools/native-engine/patches/canvas_texture_slots.py" ~/godot-src  # before the census too
           python3 "$GITHUB_WORKSPACE/tools/native-engine/patches/canvas_quad_merge.py" ~/godot-src

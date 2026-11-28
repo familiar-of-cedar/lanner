@@ -1332,6 +1332,46 @@ class RenderingMethodEnvPatchTest(unittest.TestCase):
             self.assertIn(mod["MARK"], mod["patch"](real))
 
 
+class InputSameFramePatchTest(unittest.TestCase):
+    """DROIDDECK_NATIVE_INPUT_FLUSH (or the input-same-frame experiment) delivers events parsed during the process
+    step before the draw, and joypad events right after SDL is polled; unset, both files behave as stock."""
+
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def test_patch_flushes_after_the_process_step_and_after_the_joypad_poll(self):
+        mod = runpy.run_path(str(self.ROOT / "tools/native-engine/patches/input_same_frame.py"))
+        main = mod["patch_main"]('#include "main.h"\n' + mod["MAIN_ANCHOR_HELPER"] + mod["MAIN_ANCHOR"] + "\tRenderingServer::get_singleton()->sync();\n")
+        self.assertLess(main.index("int droiddeck_input_flush_mode()"), main.index("bool Main::iteration() {"))
+        step, flush, draw = (main.index(s) for s in ("get_main_loop()->process(", "droiddeck_input_flush_mode() & 1", "RenderingServer::get_singleton()->sync()"))
+        self.assertLess(step, flush)
+        self.assertLess(flush, draw)
+        body = main[flush:draw]
+        self.assertLess(body.index("_process_frames++"), body.index("flush_buffered_events()"))
+        self.assertLess(body.index("flush_buffered_events()"), body.index("_process_frames--"))
+        self.assertLess(body.index("_process_frames--"), body.index("message_queue->flush()"))
+        self.assertIn("DROIDDECK_EXP_INPUT_SAME_FRAME", main)
+        self.assertLess(main.index("droiddeck_input_in_process_step = true;"), step)
+        self.assertLess(main.index("droiddeck_input_in_process_step = false;"), flush)
+        counted = mod["patch_input"](mod["INPUT_ANCHOR"])
+        self.assertLess(counted.index("ERR_FAIL_COND(p_event.is_null());"), counted.index("droiddeck_input_parsed_in_process_step++"))
+        self.assertIn("Thread::is_main_thread()", counted)
+        self.assertIn("#include <stdlib.h>", main)
+        os_src = mod["patch_os"]('#include "os_linuxbsd.h"\n\nvoid OS_LinuxBSD::run() {\n' + mod["OS_ANCHOR"])
+        self.assertLess(os_src.index("joypad_sdl->process_events();"), os_src.index("droiddeck_input_flush_mode() & 2"))
+        self.assertLess(os_src.index("droiddeck_input_flush_mode() & 2"), os_src.index("if (Main::iteration()) {"))
+        self.assertLess(os_src.index("int droiddeck_input_flush_mode();"), os_src.index("void OS_LinuxBSD::run() {"))
+        for fn, out in ((mod["patch_main"], main), (mod["patch_os"], os_src), (mod["patch_input"], counted)):
+            with self.assertRaises(SystemExit):
+                fn(out)
+            with self.assertRaises(SystemExit):
+                fn("nothing")
+        godot = os.environ.get("DROIDDECK_GODOT_SRC")
+        if godot:
+            self.assertIn(mod["MARK"], mod["patch_main"]((Path(godot) / "main/main.cpp").read_text()))
+            self.assertIn(mod["MARK"], mod["patch_input"]((Path(godot) / "core/input/input.cpp").read_text()))
+            self.assertIn(mod["MARK"], mod["patch_os"]((Path(godot) / "platform/linuxbsd/os_linuxbsd.cpp").read_text()))
+
+
 class LoggerTimePrefixPatchTest(unittest.TestCase):
     """DROIDDECK_NATIVE_LOG_TIME=1 puts the monotonic time before each engine log line, except "Project FPS:",
     which the wrapper reads by its line start."""
