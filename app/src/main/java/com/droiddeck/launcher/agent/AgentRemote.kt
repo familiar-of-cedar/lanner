@@ -54,6 +54,11 @@ import java.net.URL
  * system's confirmation on the front screen, or, with Install updates over Wireless debugging on and the phone idle
  * on the charger, over Wireless debugging with no prompt. "hide" goes to the home screen, as pressing Home does. "wake" turns the screen on and shows the running session over
  * the lock screen ("start" does that too), so it renders and can be pictured without unlocking. "ping" answers the read-only [com.droiddeck.launcher.telemetry.DeviceStatus].
+ *
+ * Second transport, [RemotePairing]: after "Pair with Claude" the same signed commands also come by long poll from the
+ * operator's server (apps.comb.chat/lab-api/remote/inbox), answers go to /remote/outbox/<id>. The signature check is the
+ * same, so the server can't run anything by itself either. Commands that act on the phone ([FRONT_ONLY]) run only while
+ * the screen is off or Lanner is in front, so they never land in whatever else the person is doing.
  */
 object AgentRemote {
     private const val TAG = "AgentRemote"
@@ -67,7 +72,25 @@ object AgentRemote {
     private const val MAX_DONE = 400
     private val ID = Regex("[A-Za-z0-9_-]{1,64}")
     private val SHELL = setOf("guest", "native", "cdp", "override")
-    const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEC+g8jJWsIWr01pqQffb0eJwcL6gcF5/LcWdbiUpO7Yv/MSwngzSiVT6lKqZPr+lGMHVLr97V41rVbm2X/GbhpQ=="
+    /** Methods that act on the phone: only with the screen off or Lanner in front. */
+    val FRONT_ONLY = setOf("input", "start", "stop", "launch", "wake", "hide", "autotest")
+
+    internal fun allowedNow(method: String, screenOn: Boolean, lannerInFront: Boolean): Boolean =
+        method !in FRONT_ONLY || !screenOn || lannerInFront
+
+    /** Counts Lanner's resumed activities, so a command can tell whether Lanner is in front. */
+    object Front : android.app.Application.ActivityLifecycleCallbacks {
+        @Volatile private var resumed = 0
+        val inFront: Boolean get() = resumed > 0
+        override fun onActivityResumed(activity: android.app.Activity) { resumed++ }
+        override fun onActivityPaused(activity: android.app.Activity) { if (resumed > 0) resumed-- }
+        override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: android.app.Activity) = Unit
+        override fun onActivityStopped(activity: android.app.Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+    }
+    const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMT+65aqf0U2FwtVFb6Rr0pw4nM7fWkxesQZKimBdLXPwcyQan9OunMKPMW2T+Vts9GlRcjw3HFmBgClRskoUnA=="
 
     /** Notification text updater, set by the running service. */
     @Volatile internal var announce: ((String) -> Unit)? = null
@@ -102,8 +125,11 @@ object AgentRemote {
         if (on) start(context) else context.stopService(Intent(context, AgentRemoteService::class.java))
     }
 
+    /** A transport to take commands from: the telemetry repository, or the paired server. */
+    fun reachable(context: Context): Boolean = TelemetryUploadSettings.active(context) || RemotePairing.paired(context)
+
     fun start(context: Context) {
-        if (!enabled(context) || !TelemetryUploadSettings.active(context)) return
+        if (!enabled(context) || !reachable(context)) return
         runCatching {
             val intent = Intent(context, AgentRemoteService::class.java)
             if (android.os.Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
@@ -147,23 +173,37 @@ object AgentRemote {
         var ran = false
         for ((id, sha) in pending(listing, done)) {
             val file = runCatching { JSONObject(raw(repo, token, "$INBOX/$id.json") ?: return@runCatching null) }.getOrNull()
-            markDone(context, id)
-            val (command, refused) = if (file == null) null to "not JSON" else unseal(file, id, System.currentTimeMillis())
-            val result = if (command == null) err("REFUSED", refused ?: "refused") else run(context, repo, token, id, command)
-            val out = JSONObject().put("id", id).put("method", command?.optString("method"))
-                .put("at", System.currentTimeMillis()).put("result", result)
+            val out = handle(context, id, file) { name, bytes -> put(repo, token, "$OUTBOX/$name", bytes, "lanner remote: $name") in 200..201 }
             put(repo, token, "$OUTBOX/$id.json", out.toString(2).toByteArray(Charsets.UTF_8), "lanner remote: result $id")
             delete(repo, token, "$INBOX/$id.json", sha, "lanner remote: ran $id")
-            prefs(context).edit().putString("last", "$id ${command?.optString("method")} ok=${result.optBoolean("ok")}")
-                .putLong("last_at", System.currentTimeMillis()).apply()
             ran = true
         }
         return ran
     }
 
-    private fun run(context: Context, repo: String, token: String, id: String, command: JSONObject): JSONObject {
+    /** Checks and runs one command file from either transport; [upload] stores a picture next to the answer. */
+    @Synchronized
+    internal fun handle(context: Context, id: String, file: JSONObject?, upload: (String, ByteArray) -> Boolean): JSONObject {
+        val already = id in doneSet(context)
+        markDone(context, id)
+        val (command, refused) = when {
+            already -> null to "already ran"
+            file == null -> null to "not JSON"
+            else -> unseal(file, id, System.currentTimeMillis())
+        }
+        val result = if (command == null) err("REFUSED", refused ?: "refused") else run(context, id, command, upload)
+        prefs(context).edit().putString("last", "$id ${command?.optString("method")} ok=${result.optBoolean("ok")}")
+            .putLong("last_at", System.currentTimeMillis()).apply()
+        return JSONObject().put("id", id).put("method", command?.optString("method"))
+            .put("at", System.currentTimeMillis()).put("result", result)
+    }
+
+    private fun run(context: Context, id: String, command: JSONObject, upload: (String, ByteArray) -> Boolean): JSONObject {
         val method = command.optString("method")
         val request = command.optJSONObject("request") ?: JSONObject()
+        val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (!allowedNow(method, power.isInteractive, Front.inFront))
+            return err("NOT_NOW", "the phone is in use with another app; $method runs only with the screen off or Lanner in front")
         // A remote driver is a player: no idle frame cap or idle stop while commands come in.
         if (method != "ping" && method != "state" && method != "logs" && method != "update") com.droiddeck.launcher.session.SessionState.input()
         if (method in SHELL) announce?.invoke(context.getString(R.string.remote_notification_shell,
@@ -182,8 +222,8 @@ object AgentRemote {
                     latch.await(30, java.util.concurrent.TimeUnit.SECONDS)
                     JSONObject().put("ok", true).put("message", message)
                 }
-                "screenshot" -> if (request.optString("what") == "ui") uiShot(repo, token, id)
-                    else screenshot(context, repo, token, id).let { if (it.optBoolean("ok") || request.optString("what") == "session") it else uiShot(repo, token, id) }
+                "screenshot" -> if (request.optString("what") == "ui") uiShot(id, upload)
+                    else screenshot(context, id, upload).let { if (it.optBoolean("ok") || request.optString("what") == "session") it else uiShot(id, upload) }
                 "layout" -> layout(context, request)
                 else -> {
                     val extras = Bundle().apply { putString(AgentBridgeProvider.EXTRA_REQUEST,
@@ -242,7 +282,7 @@ object AgentRemote {
         return JSONObject().put("ok", true).put("running", com.droiddeck.launcher.session.SessionState.running)
     }
 
-    private fun screenshot(context: Context, repo: String, token: String, id: String): JSONObject {
+    private fun screenshot(context: Context, id: String, upload: (String, ByteArray) -> Boolean): JSONObject {
         if (com.droiddeck.launcher.session.SessionState.running && hidden(context)) wake(context)
         val take = capture ?: return err("NO_SESSION_SCREEN", "the session screen is not showing")
         val dir = File(context.cacheDir, "remote-shot").apply { mkdirs() }
@@ -253,14 +293,14 @@ object AgentRemote {
         latch.await(15, java.util.concurrent.TimeUnit.SECONDS)
         val file = File(dir, com.droiddeck.launcher.session.SessionScreenshot.FILE)
         if (!ok || !file.isFile) return err("SCREENSHOT_FAILED", "no picture")
-        val code = put(repo, token, "$OUTBOX/$id.jpg", file.readBytes(), "lanner remote: screenshot $id")
-        return JSONObject().put("ok", code in 200..201).put("path", "$OUTBOX/$id.jpg").put("bytes", file.length())
+        val ok = upload("$id.jpg", file.readBytes())
+        return JSONObject().put("ok", ok).put("path", "$OUTBOX/$id.jpg").put("bytes", file.length())
     }
 
-    private fun uiShot(repo: String, token: String, id: String): JSONObject {
+    private fun uiShot(id: String, upload: (String, ByteArray) -> Boolean): JSONObject {
         val bytes = AgentUi.picture()
-        val code = put(repo, token, "$OUTBOX/$id.jpg", bytes, "lanner remote: screenshot $id")
-        return JSONObject().put("ok", code in 200..201).put("what", "ui").put("path", "$OUTBOX/$id.jpg").put("bytes", bytes.size)
+        val ok = upload("$id.jpg", bytes)
+        return JSONObject().put("ok", ok).put("what", "ui").put("path", "$OUTBOX/$id.jpg").put("bytes", bytes.size)
     }
 
     private fun layout(context: Context, request: JSONObject): JSONObject {
@@ -321,7 +361,7 @@ object AgentRemote {
         } catch (e: Exception) { -1 } finally { conn.disconnect() }
     }
 
-    private fun err(code: String, message: String) =
+    internal fun err(code: String, message: String) =
         JSONObject().put("ok", false).put("error", JSONObject().put("code", code).put("message", message))
 
     private fun doneSet(context: Context): Set<String> =
@@ -337,6 +377,10 @@ object AgentRemote {
     internal fun loop(context: Context, running: () -> Boolean) {
         var activeUntil = 0L
         while (running()) {
+            if (!TelemetryUploadSettings.active(context)) {
+                try { Thread.sleep(IDLE_MS) } catch (_: InterruptedException) { return }
+                continue
+            }
             val ran = runCatching { pollOnce(context) }
                 .onFailure { Log.i(TAG, "poll failed: ${it.javaClass.simpleName}") }.getOrDefault(false)
             val now = SystemClock.elapsedRealtime()
@@ -349,6 +393,7 @@ object AgentRemote {
 class AgentRemoteService : Service() {
     @Volatile private var running = false
     private var worker: Thread? = null
+    private var serverWorker: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -365,10 +410,13 @@ class AgentRemoteService : Service() {
             .setContentIntent(open).setOngoing(true).build()
         startForeground(NOTIFICATION, note(null))
         AgentRemote.announce = { text -> runCatching { manager?.notify(NOTIFICATION, note(text)) } }
-        if (!AgentRemote.enabled(this) || !TelemetryUploadSettings.active(this)) { stopSelf(); return START_NOT_STICKY }
+        if (!AgentRemote.enabled(this) || !AgentRemote.reachable(this)) { stopSelf(); return START_NOT_STICKY }
+        running = true
         if (worker?.isAlive != true) {
-            running = true
             worker = Thread({ AgentRemote.loop(applicationContext) { running } }, "agent-remote").apply { start() }
+        }
+        if (serverWorker?.isAlive != true) {
+            serverWorker = Thread({ RemotePairing.loop(applicationContext) { running } }, "agent-remote-server").apply { start() }
         }
         return START_STICKY
     }
@@ -377,6 +425,7 @@ class AgentRemoteService : Service() {
         running = false
         AgentRemote.announce = null
         worker?.interrupt()
+        serverWorker?.interrupt()
         super.onDestroy()
     }
 

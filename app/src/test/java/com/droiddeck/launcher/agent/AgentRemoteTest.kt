@@ -79,4 +79,41 @@ class AgentRemoteTest {
         assertEquals(false, result.optBoolean("ok"))
         assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
     }
+
+    @Test
+    fun phoneActingCommandsWaitForScreenOffOrLannerInFront() {
+        for (m in listOf("input", "start", "stop", "launch", "wake", "hide", "autotest")) {
+            assertEquals(false, AgentRemote.allowedNow(m, screenOn = true, lannerInFront = false))
+            assertEquals(true, AgentRemote.allowedNow(m, screenOn = false, lannerInFront = false))
+            assertEquals(true, AgentRemote.allowedNow(m, screenOn = true, lannerInFront = true))
+        }
+        for (m in listOf("ping", "state", "screenshot", "ui", "prefs", "logs", "layout")) {
+            assertEquals(true, AgentRemote.allowedNow(m, screenOn = true, lannerInFront = false))
+        }
+    }
+
+    @Test
+    fun shippedKeyIsTheRotatedP256Key() {
+        val key = java.security.KeyFactory.getInstance("EC")
+            .generatePublic(java.security.spec.X509EncodedKeySpec(Base64.decode(AgentRemote.PUBLIC_KEY, Base64.DEFAULT)))
+        assertEquals("EC", key.algorithm)
+        assertEquals(false, AgentRemote.PUBLIC_KEY.startsWith("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEC+g8"))
+    }
+
+    @Test
+    fun handleRefusesUnsignedAndRepeatedCommands() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val bad = AgentRemote.handle(app, "x1", JSONObject().put("payload", "e30=").put("sig", "AAAA")) { _, _ -> true }
+        assertEquals("REFUSED", bad.getJSONObject("result").getJSONObject("error").getString("code"))
+        val again = AgentRemote.handle(app, "x1", JSONObject()) { _, _ -> true }
+        assertEquals("already ran", again.getJSONObject("result").getJSONObject("error").getString("message"))
+    }
+
+    @Test
+    fun pairingSendsOnlyTheTokenHash() {
+        val token = RemotePairing.newToken()
+        assertEquals(43, token.length)
+        assertEquals(64, RemotePairing.sha256Hex(token).length)
+        assertEquals("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", RemotePairing.sha256Hex("hello"))
+    }
 }
