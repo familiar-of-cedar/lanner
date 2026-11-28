@@ -75,16 +75,44 @@ internal fun TelemetryUploadRows(host: MenuHost) {
             testMessage = ctx.getString(R.string.autotest_checking)
             com.droiddeck.launcher.session.AutoTest.runNow(ctx) { testMessage = it }
         })
-    var remote by remember { mutableStateOf(com.droiddeck.launcher.agent.AgentRemote.enabled(ctx)) }
-    ToggleRow(host, "remote-control", stringResource(R.string.remote_control),
-        com.droiddeck.launcher.agent.AgentRemote.lastResult(ctx) ?: stringResource(R.string.remote_control_hint), remote) {
-        com.droiddeck.launcher.agent.AgentRemote.setEnabled(ctx, it)
-        remote = it
-    }
     var kadbInstall by remember { mutableStateOf(com.droiddeck.launcher.update.KadbInstaller.enabled(ctx)) }
     ToggleRow(host, "kadb-install", stringResource(R.string.kadb_install),
         com.droiddeck.launcher.update.KadbInstaller.lastResult(ctx) ?: stringResource(R.string.kadb_install_hint), kadbInstall) {
         com.droiddeck.launcher.update.KadbInstaller.setEnabled(ctx, it)
         kadbInstall = it
+    }
+}
+
+/** Setup > Diagnostics > Remote control, and "Pair with Claude" (the server transport; see agent/RemotePairing). */
+@Composable
+internal fun RemoteControlRows(host: MenuHost) {
+    val ctx = LocalContext.current.applicationContext
+    val pairing = com.droiddeck.launcher.agent.RemotePairing
+    var remote by remember { mutableStateOf(com.droiddeck.launcher.agent.AgentRemote.enabled(ctx)) }
+    var tick by remember { mutableStateOf(0) }
+    ToggleRow(host, "remote-control", stringResource(R.string.remote_control),
+        com.droiddeck.launcher.agent.AgentRemote.lastResult(ctx) ?: stringResource(R.string.remote_control_hint), remote) {
+        com.droiddeck.launcher.agent.AgentRemote.setEnabled(ctx, it)
+        remote = it
+    }
+    if (!remote) return
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) { kotlinx.coroutines.delay(1_000); tick++ }
+    }
+    if (tick < 0) return
+    val code = pairing.pendingCode(ctx)
+    val device = pairing.device(ctx)
+    val hint = when {
+        code != null -> ctx.getString(R.string.remote_pair_code, code.first,
+            ((code.second - System.currentTimeMillis()) / 60_000L + 1).toInt())
+        pairing.paired(ctx) -> ctx.getString(R.string.remote_paired, device ?: "")
+        else -> pairing.lastError(ctx) ?: ctx.getString(R.string.remote_pair_hint)
+    }
+    if (pairing.paired(ctx) && code == null) {
+        ActionRow(stringResource(R.string.remote_pair), hint, stringResource(R.string.remote_pair_forget),
+            onClick = { pairing.forget(ctx); tick++ })
+    } else {
+        ActionRow(stringResource(R.string.remote_pair), hint, stringResource(R.string.remote_pair_button),
+            onClick = { pairing.begin(ctx) { } ; tick++ })
     }
 }

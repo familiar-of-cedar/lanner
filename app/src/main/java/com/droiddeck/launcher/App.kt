@@ -28,6 +28,7 @@ class App : Application() {
         if (process == "$packageName:shortcuts_sync") return
         com.droiddeck.launcher.telemetry.Timeline.processStarted()
         registerActivityLifecycleCallbacks(com.droiddeck.launcher.session.LauncherRejoin.Tracker)
+        registerActivityLifecycleCallbacks(com.droiddeck.launcher.agent.AgentRemote.Front)
         CrashHandler.install(this)
         com.droiddeck.launcher.core.SteamIntegration.syncShortcutsListing(this)
         com.droiddeck.launcher.session.QuestExperimental.initialize(this)

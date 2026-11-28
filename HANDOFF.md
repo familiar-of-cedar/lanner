@@ -33,12 +33,8 @@ where everything lives, how builds reach the phone, and what was in flight.
   You need access to it (or a copy under the new owner) for session logs and remote control. See
   "Phone harness".
 - **Remote-control key.** The app only obeys commands signed with an ECDSA P-256 key. Its public half
-  is `AgentRemote.PUBLIC_KEY`. The private half belongs to the previous operator and is **not** in this
-  repo or this hand-off. To drive the phone remotely:
-  1. Generate your own key with `openssl ecparam -name prime256v1 -genkey -noout -out key.pem`.
-  2. Put its public key, as SubjectPublicKeyInfo base64, in `AgentRemote.PUBLIC_KEY`.
-  3. Rebuild and install.
-
+  is `AgentRemote.PUBLIC_KEY`. Rotated 2026-11-28: the private half is on comb-server at
+  `~/swarm/secrets/lanner-remote-key.pem` (vault "Lanner remote key"). The old operator's key no longer works.
   Never commit the private key.
 
 ## Cedar's standing preferences
@@ -144,6 +140,11 @@ exists only in a container.
     command. Signed commands run and answer in `remote/outbox/`.
   - Operator CLI: `tools/lanner-remote METHOD '{json}' --wait N`. It needs `LANNER_REMOTE_KEY` and
     `LANNER_REMOTE_CLONE`.
+  - Second transport, no telemetry repo needed: Setup > Diagnostics > Remote control > **Pair with Claude** shows
+    a 6-digit code; approve it on comb-server with `lanner-lab pair <code> px10`. Then drive it with
+    `lanner-remote-px10 METHOD '{json}' --wait N` (server: `~/swarm/projects/lanner/lab-server/`, API in LAB-API.md).
+  - `input`, `start`, `stop`, `launch`, `wake`, `hide`, `autotest` answer `NOT_NOW` unless the screen is off or
+    Lanner is in front.
   - Methods: `ping`, `state`, `prefs`, `env`, `start`, `stop`, `wake`, `hide`, `screenshot`, `ui`,
     `input`, `layout`, `update`.
   - Shell (`native`) also needs the **Debugging tools** switch, which can only be changed on the phone.
