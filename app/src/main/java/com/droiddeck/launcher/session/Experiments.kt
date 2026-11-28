@@ -91,6 +91,9 @@ object Experiments {
     const val PRESENT_DMABUF = "present-dmabuf"
     /** Mali: the Mali bridge is the route unless one was set by hand, with the open driver pair as its fallback ([BridgeDefault]). */
     const val BRIDGE_DEFAULT = "bridge-default"
+    /** Native engine: input events a game re-sends from its per-frame step, and joypad events, are delivered in the
+     *  frame that read them instead of the next (docs/direct/input-1.md). */
+    const val INPUT_SAME_FRAME = "input-same-frame"
 
     class Switch(val id: String, @StringRes val label: Int)
 
@@ -140,6 +143,7 @@ object Experiments {
         Switch(PE_ALIGN, R.string.exp_pe_align),
         Switch(PRESENT_DMABUF, R.string.exp_present_dmabuf),
         Switch(BRIDGE_DEFAULT, R.string.exp_bridge_default),
+        Switch(INPUT_SAME_FRAME, R.string.exp_input_same_frame),
     )
 
     /** At most one of each group is on. */
@@ -160,7 +164,8 @@ object Experiments {
         NATIVE_INVENTORY, FREE_MEMORY, HYBRIS_INDEX, FEX_L1, HYBRIS_INDEX_SESSION, NATIVE_ENGINE,
         DXVK_ARM64EC, COMPOSITE_TIMING, DOTNET_R2R, FEX_CODE_BUFFER, FEX_SAMPLE, DOTNET_R2R_GENERICS, DOTNET_R2R_BUBBLE,
         FPS_30, WEBHELPER_TRIM, FEX_SMAPS, GODOT_VERBOSE, TEX_ASTC, TEX_HALF, FEX_TRIM,
-        FEX_CACHE_KEEP, PE_ALIGN, VK_BLOCKS_64, NATIVE_R2R, GODOT_RENDER_THREAD, PRESENT_DMABUF, BRIDGE_DEFAULT)
+        FEX_CACHE_KEEP, PE_ALIGN, VK_BLOCKS_64, NATIVE_R2R, GODOT_RENDER_THREAD, PRESENT_DMABUF, BRIDGE_DEFAULT,
+        INPUT_SAME_FRAME)
 
     /** A fresh install and "Turn everything on": all but layer-fence (two-frames instead) and the frame cap. */
     val defaults = setOf(GODOT_RENDER, WARMUP, LAUNCH, COMPAT_QUIET, MEMORY, ADPF_ALL, TWO_FRAMES, ONE_LIMITER, NATIVE_HZ,

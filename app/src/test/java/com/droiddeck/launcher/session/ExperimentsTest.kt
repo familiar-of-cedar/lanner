@@ -82,6 +82,7 @@ class ExperimentsTest {
             "godot-render-thread" to "DROIDDECK_EXP_GODOT_RENDER_THREAD",
             "present-dmabuf" to "DROIDDECK_EXP_PRESENT_DMABUF",
             "bridge-default" to "DROIDDECK_EXP_BRIDGE_DEFAULT",
+            "input-same-frame" to "DROIDDECK_EXP_INPUT_SAME_FRAME",
         )
         assertEquals(expected.keys.toList(), Experiments.ids)
         assertEquals(Experiments.ids.toSet(), (Experiments.toggles + Experiments.present + Experiments.fexOrder).map { it.id }.toSet())
