@@ -16,9 +16,10 @@ time to "is it promising?" and to "is it actually good?" get?
   stand-in for the phone (`tools/tests/test_bench_modes.py`); the timings are sums of measured pieces.
 - `--mode confirm` runs A/B/A/B as screen arms and stops on a seeded bootstrap interval, guarded by the noise
   floor, or after six pairs.
-- **Noise floor from the 12 same-configuration repeats on disk:** animation p99 has a run-to-run standard
-  deviation of **2.0 ms** on native + bridge. One pair of full-mode runs cannot tell a p99 change under about
-  5.4 ms from noise; three pairs 3.1 ms; six pairs 2.2 ms. Every lab-3 arm (34.4 to 37.2 ms) is inside that.
+- **Noise floor from the 12 same-configuration repeats on disk, on the metric the owner chose, log(p99 ms):**
+  the run-to-run standard deviation of log animation p99 is **0.052 (5.3 %)** on native + bridge. One pair of
+  full-mode runs cannot tell a p99 change under about **15.5 %** from noise; three pairs **8.7 %**; six pairs
+  **6.1 %**. Every lab-3 arm (34.4 to 37.2 ms, 8 % from end to end) is inside one pair's noise.
 - No experiment is re-read by a running game. 35 are read at each game launch, 19 at session start; the route
   and env lines are session-level. Two switches the bench has used on the bridge do nothing there.
 - Outside the bench: CI takes 20 minutes a build (17.8 to 26.8); the APK exists 5 to 6 minutes before the run
@@ -165,53 +166,82 @@ the older input method and is left out. VERIFIED from each `summary.json`.
 | Bridge, d1ddd2b `zram-game-late` | 35.7, 35.8 | 58.8, 58.6 | 9.3, 10.7 | 1141, 1056 |
 | Bridge, d1ddd2b all three switches | 34.4, 36.0 | 58.6, 58.6 | 10.7, 12.0 | 960, 821 |
 | PanVK + `present-dmabuf`, 21a1157 | 30.5, 29.6 | 59.7, 59.6 | 9.4, 6.7 | 383, 522 |
-| **Pooled sd within pairs, bridge (5 degrees of freedom)** | **1.96** | **0.10** | **2.67** | **156** |
-| Largest difference inside a pair | 4.4 | 0.2 | 6.7 | 351 |
+| Press-to-screen p50 ms, the same six pairs | 91.3, 88.4; 85.8, 89.8; 89.5, 90.5; 88.8, 89.1; 90.1, 89.6; PanVK 83.4, 84.5 | | | |
 
-**What n pairs can detect** (B minus A, each arm one full-mode fight; "just excluded" = 1.96 x sd x sqrt(2/n), the
-difference at which a 95 % interval stops including 0; "found 4 times in 5" = 2.8 x sd x sqrt(2/n)):
+Comparisons are made on a scale per metric: **log for the animation p99 and the press-to-screen p50, log(1 + x)
+for frames over 50 ms per minute, absolute for fps and MemAvailable**. Pooled standard deviation within the five
+bridge pairs (5 degrees of freedom):
+
+| Metric | Scale | sd | As a percent | Largest difference inside a pair |
+|---|---|---|---|---|
+| Animation p99 | log | **0.052** | **5.3 %** | 12.3 % (35.7 against 40.1 ms) |
+| Press-to-screen p50 | log | 0.018 | 1.8 % | 4.7 % |
+| Frames over 50 ms per minute | log1p | 0.199 | 22 % of 1 + the count | 57 % (10.7 against 17.4) |
+| Animation fps | absolute | 0.10 fps | | 0.2 fps |
+| MemAvailable | absolute | 156 MB | | 351 MB |
+
+In ms the p99's sd is 1.96; the log value is what `--noise-sd` takes now. The PanVK + `present-dmabuf` pair alone
+gives 0.021 (2.1 %) for the p99 with one degree of freedom.
+
+**What n pairs can detect** (B against A, each arm one full-mode fight; "just excluded" = exp(1.96 x sd x sqrt(2/n)) - 1,
+the change at which a 95 % interval stops including 0; "found 4 times in 5" uses 2.8 in place of 1.96; for a
+decrease the same log size is a slightly smaller percent, 13.4 % for 15.5 %):
 
 | | 1 pair | 3 pairs | 6 pairs |
 |---|---|---|---|
-| Animation p99: just excluded / found 4 in 5 | 5.4 / 7.8 ms | 3.1 / 4.5 ms | 2.2 / 3.2 ms |
+| **Animation p99: just excluded / found 4 in 5** | **15.5 % / 22.9 %** | **8.7 % / 12.6 %** | **6.1 % / 8.8 %** |
+| Press-to-screen p50 | 5.1 % / 7.4 % | 2.9 % / 4.2 % | 2.1 % / 3.0 % |
+| Frames over 50 ms per minute (of 1 + the count) | 74 % / 120 % | 37 % / 58 % | 25 % / 38 % |
 | Animation fps | 0.28 / 0.40 | 0.16 / 0.23 | 0.11 / 0.16 |
-| Frames over 50 ms per minute | 7.4 / 10.6 | 4.3 / 6.1 | 3.0 / 4.3 |
 | MemAvailable MB | 434 / 619 | 250 / 358 | 177 / 253 |
 
 Reading it:
 
-- **One pair can show** native against Proton (36 against 120 ms), the bridge against PanVK + `present-dmabuf`
-  (37 against 30 ms), plain PanVK (46 to 49 ms). **It cannot show** anything under about 5 ms of p99: every lab-3
-  arm (34.4 to 37.2 ms, controls 37.2 and 36.0) is inside one pair's noise, so "no change" there means "no change
-  over 5 ms".
-- **Three pairs** reach about 3 ms (8 % of the bridge's p99), **six pairs** about 2 ms (6 %). Below 2 ms the
-  fight as scripted cannot tell: the p99 of 2 600 frames is its 26th worst frame.
+- **One pair can show** native against Proton (36 against 120 ms, +230 %), the bridge against PanVK +
+  `present-dmabuf` (37 against 30 ms, -19 %), plain PanVK (+25 to 30 %). **It cannot show** anything under about
+  15 % of p99: every lab-3 arm (34.4 to 37.2 ms, controls 37.2 and 36.0) is inside one pair's noise, so "no
+  change" there means "no change over 15 %".
+- **Three pairs** reach about 9 %, **six pairs** about 6 %. Below that the fight as scripted cannot tell: the
+  p99 of 2 600 frames is its 26th worst frame.
+- **Press-to-screen p50 is three times steadier than the p99** (1.8 % against 5.3 %): one pair sees 5 %, six
+  pairs 2 %. It is the cheapest metric to move a verdict on, but it costs the probe (`--with-latency N`).
+- **Frames over 50 ms per minute are too noisy to decide anything alone**: six pairs see a 25 % change at best.
 - MemAvailable on the bridge is the noisiest metric against the effects looked for: lab 3's controls are 351 MB
   apart, more than most memory switches are expected to move. It drifts with what ran before (1 153 MB in the
   first lab-3 arm, 802 MB in the seventh), so memory needs interleaved arms, which confirm mode does.
-- The estimate rests on 5 degrees of freedom: the true sd is between about 1.2 and 4.8 ms (95 %). Each confirm
-  run adds a noise-floor line to `docs/bench/RESULTS.md` (the two lines there now are this table).
-- Whether three fights in one launch average the noise down is not known: it depends on how much of the 2 ms is
+- The estimate rests on 5 degrees of freedom: the true log sd is between about 0.033 and 0.128 (3.3 to 13.6 %;
+  95 %). Each confirm run adds a noise-floor line to `docs/bench/RESULTS.md` (the two lines there now are this table).
+- Whether three fights in one launch average the noise down is not known: it depends on how much of the 5 % is
   between launches. The detectable sizes above therefore count pairs, not fights. An A/A confirm run
   (`--a "" --b ""`) answers it.
 
-## 5. Confirm mode's stopping rule, checked by simulation
+## 5. Confirm mode's metric and stopping rule, checked by simulation
 
-The rule asked for (stop when a 95 % bootstrap interval on the p99 difference excludes 0, or after six pairs),
-simulated with one fight per arm, sd 2.0 ms, 1 500 campaigns each:
+Confirm mode compares **log(p99 ms)**: per pair mean(log B) - mean(log A) over each arm's fights, the mean of that
+over the pairs, reported as a percent change against A (the control), exp(delta) - 1, with a 95 % bootstrap
+interval from a fixed seed. Press-to-screen p50 is treated the same way, frames over 50 ms per minute on
+log(1 + x), fps and MemAvailable as absolute differences. `summary.json` keeps the raw values (`values`) and adds
+the log ones (`log_values`, `spread_log`, `intervals.*.diff` in log units beside `percent` and `raw_diff`).
 
-| True difference | Interval alone, from 3 pairs | With the noise-floor condition (what is implemented) |
+The rule asked for (stop when the 95 % interval on the difference excludes 0, or after six pairs), simulated with
+one fight per arm, log-normal noise of sd 0.052, 2 000 campaigns each:
+
+| True change of p99 | Interval alone, from 3 pairs | With the noise-floor condition (what is implemented) |
 |---|---|---|
-| 0 ms: called "different" | **37 %** | 9 % |
-| 3 ms: called "different" | | 74 % (4.4 pairs on average) |
-| 5 ms: called "different" | | 99 % (3.3 pairs) |
+| 0 %: called "different" | **38 %** | 9 % (5.8 pairs on average) |
+| -5 %: called "different" | 67 % | 44 % (5.1 pairs) |
+| -8 %: called "different" | 89 % | 79 % (4.2 pairs) |
+| -13 %: called "different" | 100 % | 99.6 % (3.2 pairs) |
+| -20 %: called "different" | 100 % | 100 % (3.0 pairs) |
 
 A percentile bootstrap over three to six values, looked at after every pair, excludes 0 far too easily, so the
-harness also requires the difference to be at least what the earlier noise floor allows for that many pairs
-(`--noise-sd`, default 2.0 ms; 0 turns the condition off) and at least `--min-pairs` (3). At six pairs without
-that, the verdict is "no difference shown" or "interval excludes 0 but the difference is inside the earlier
-noise floor". The 9 % is still above 5 %: a "different" from confirm mode is strong evidence, not proof, and a
-result that matters deserves a second campaign with another `--seed` order of arms or a full-mode pair.
+harness also requires the log difference to be at least what the earlier noise floor allows for that many pairs
+(1.96 x `--noise-sd` x sqrt(2 / pairs); `--noise-sd` is in log units, default 0.052, so 8.7 % at three pairs and
+6.1 % at six; 0 turns the condition off) and at least `--min-pairs` (3). At six pairs without that, the verdict is
+"no difference shown" or "interval excludes 0 but the difference is inside the earlier noise floor". The 9 % is
+still above 5 %: a "different" from confirm mode is strong evidence, not proof, and a result that matters
+deserves a second campaign or a full-mode pair. A 5 % change is found less than half the time in six pairs:
+that needs more pairs, or the within-launch noise turning out smaller than 5 %.
 
 Cost (INFERRED): a launch-level A/B with three fights per arm is about 10 minutes a pair, so 30 to 60 minutes
 for a verdict; with `--reps 1` about 5 minutes a pair. The same six pairs in full mode are 12 arms of 8 minutes,
@@ -276,8 +306,8 @@ minutes) the phone is idle. Each arm repeats preflight, Steam start, launch, qui
   (its sleeps go through one helper that also books them; the step loop moved into a method).
 - `tools/bench/benchlib.py`: `PhaseLog`, the switch-level table and `plan_change`, `parse_arm`, the push-path
   rules, `truncate_steps`, `offline_evidence`, `reps_identical`, `spread`, `pooled_sd`, `bootstrap_diff_ci`,
-  `detectable`, `confirm_decision`, the noise-floor line.
-- Tests: 45 in `test_bench_lib.py`, 10 in `test_bench_modes.py` (reuse, game relaunch, session restart, fallback
+  `detectable`, `confirm_decision`, the metric scales (`METRIC_SCALE`, `to_scale`, `percent`), the noise-floor line and the confirm row.
+- Tests: 50 in `test_bench_lib.py`, 10 in `test_bench_modes.py` (reuse, game relaunch, session restart, fallback
   when the settings cannot be used, a fight that does not restart, a rule broken on a kept session, a foreign
   session left alone, the wrong profile, push and restore, a confirm campaign).
 

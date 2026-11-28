@@ -802,7 +802,29 @@ def reps_identical(reps: list[dict]) -> list[str]:
 # ---------------------------------------------------------------- repeats: spread and A/B intervals
 
 CONFIRM_SEED = 20261128
-CONFIRM_METRICS = ("anim_p99_ms", "anim_fps", "over50_per_min", "mem_available_mb")
+CONFIRM_METRICS = ("anim_p99_ms", "press_p50_ms", "over50_per_min", "anim_fps", "mem_available_mb")
+# How repeats of a metric are compared. "log": differences of log(value), reported as a percent change;
+# "log1p": the same on log(1 + value), for a count that can be 0; "abs": plain differences in the metric's unit.
+METRIC_SCALE = {"anim_p99_ms": "log", "press_p50_ms": "log", "over50_per_min": "log1p", "anim_fps": "abs",
+                "mem_available_mb": "abs"}
+LOG_FIELD = {"anim_p99_ms": "log_anim_p99", "press_p50_ms": "log_press_p50", "over50_per_min": "log1p_over50"}
+# Pooled run-to-run sd of log(animation p99) over the five native + bridge pairs of labs 1 to 3 (5.3 %).
+NOISE_SD_LOG_P99 = 0.052
+
+
+def to_scale(value, scale: str):
+    if value is None:
+        return None
+    if scale == "log":
+        return math.log(value) if value > 0 else None
+    if scale == "log1p":
+        return math.log1p(value) if value >= 0 else None
+    return float(value)
+
+
+def percent(delta: float) -> float:
+    """A difference of logs as a percent change: exp(delta) - 1."""
+    return round((math.exp(delta) - 1.0) * 100.0, 2)
 
 
 def spread(values: list[float]) -> dict:
@@ -818,29 +840,38 @@ def spread(values: list[float]) -> dict:
             "min": ordered[0], "max": ordered[-1], "range": round(ordered[-1] - ordered[0], 3)}
 
 
-def pooled_sd(groups: list[list[float]]) -> tuple[float | None, int]:
-    """Standard deviation within groups of same-configuration repeats, and its degrees of freedom."""
+def pooled_sd(groups: list[list[float]], scale: str = "abs") -> tuple[float | None, int]:
+    """Standard deviation within groups of same-configuration repeats, on the metric's scale, and its degrees of
+    freedom."""
     total = 0.0
     freedom = 0
     for group in groups:
+        group = [to_scale(value, scale) for value in group]
         group = [value for value in group if value is not None]
         if len(group) < 2:
             continue
         centre = sum(group) / len(group)
         total += sum((value - centre) ** 2 for value in group)
         freedom += len(group) - 1
-    return (round(math.sqrt(total / freedom), 3) if freedom else None), freedom
+    return (round(math.sqrt(total / freedom), 4 if scale != "abs" else 3) if freedom else None), freedom
 
 
 def bootstrap_diff_ci(a_pairs: list[list[float]], b_pairs: list[list[float]], seed: int = CONFIRM_SEED,
-                      draws: int = 10000, level: float = 0.95) -> dict:
-    """B minus A over interleaved pairs: a_pairs[i] and b_pairs[i] are the repetitions of pair i. Two-stage
-    percentile bootstrap (pairs with replacement, then each arm's repetitions inside a drawn pair), from a
-    fixed seed so the same values always give the same interval. With one repetition per arm it is the
-    paired bootstrap of the per-pair differences."""
+                      draws: int = 10000, level: float = 0.95, scale: str = "abs") -> dict:
+    """B minus A over interleaved pairs: a_pairs[i] and b_pairs[i] are the repetitions of pair i, in the metric's
+    own unit. The values are put on `scale` first, so on "log" the statistic is the mean over pairs of
+    mean(log B) - mean(log A) and `percent` is exp(diff) - 1 (on "log1p", of 1 + value). Two-stage percentile
+    bootstrap (pairs with replacement, then each arm's repetitions inside a drawn pair) from a fixed seed, so
+    the same values always give the same interval. With one repetition per arm it is the paired bootstrap of
+    the per-pair differences. `raw_diff` is the plain difference of the arms' means in the metric's unit."""
     if len(a_pairs) != len(b_pairs) or not a_pairs or any(not a or not b for a, b in zip(a_pairs, b_pairs)):
         raise ValueError("every pair needs at least one value in each arm")
     centre = lambda values: sum(values) / len(values)
+    raw = centre([centre(b) - centre(a) for a, b in zip(a_pairs, b_pairs)])
+    a_pairs = [[to_scale(value, scale) for value in group] for group in a_pairs]
+    b_pairs = [[to_scale(value, scale) for value in group] for group in b_pairs]
+    if any(value is None for group in a_pairs + b_pairs for value in group):
+        raise ValueError(f"a value cannot be put on the {scale} scale")
     count = len(a_pairs)
     point = centre([centre(b) - centre(a) for a, b in zip(a_pairs, b_pairs)])
     generator = random.Random(seed)
@@ -856,30 +887,40 @@ def bootstrap_diff_ci(a_pairs: list[list[float]], b_pairs: list[list[float]], se
     tail = (1.0 - level) / 2.0
     low = results[int(tail * draws)]
     high = results[min(draws - 1, int((1.0 - tail) * draws))]
-    degenerate = results[0] == results[-1]
-    return {"diff": round(point, 3), "low": round(low, 3), "high": round(high, 3), "level": level, "pairs": count,
-            "reps": [len(a) for a in a_pairs], "seed": seed, "draws": draws, "degenerate": degenerate,
-            "excludes_zero": (not degenerate) and (low > 0 or high < 0)}
+    degenerate = results[-1] - results[0] < 1e-9
+    digits = 3 if scale == "abs" else 4
+    out = {"scale": scale, "diff": round(point, digits), "low": round(low, digits), "high": round(high, digits),
+           "raw_diff": round(raw, 3), "level": level, "pairs": count, "reps": [len(a) for a in a_pairs], "seed": seed,
+           "draws": draws, "degenerate": degenerate, "excludes_zero": (not degenerate) and (low > 0 or high < 0)}
+    if scale != "abs":
+        out.update(percent=percent(point), percent_low=percent(low), percent_high=percent(high))
+    return out
 
 
-def detectable(sd: float, pairs: int) -> dict:
+def detectable(sd: float, pairs: int, scale: str = "abs") -> dict:
     """What B minus A must be for `pairs` interleaved pairs to see it, given the run-to-run standard deviation of
-    one arm: the difference a 95 % interval just excludes 0 at, and the one found four times in five.
-    Repetitions inside a launch are not counted as extra pairs (how much they help is not known yet)."""
+    one arm on the metric's scale: the difference a 95 % interval just excludes 0 at, and the one found four
+    times in five. On a log scale the two are also given as percent changes (the size of an increase; a
+    decrease of the same log size is exp(-x) - 1, slightly smaller). Repetitions inside a launch are not
+    counted as extra pairs (how much they help is not known yet)."""
     error = sd * math.sqrt(2.0 / pairs)
-    return {"pairs": pairs, "se": round(error, 2), "excludes_zero_from": round(1.96 * error, 2),
-            "power80_from": round(2.8 * error, 2)}
+    digits = 2 if scale == "abs" else 4
+    out = {"pairs": pairs, "scale": scale, "se": round(error, digits), "excludes_zero_from": round(1.96 * error, digits),
+           "power80_from": round(2.8 * error, digits)}
+    if scale != "abs":
+        out.update(excludes_zero_from_percent=percent(1.96 * error), power80_from_percent=percent(2.8 * error))
+    return out
 
 
 def confirm_decision(interval: dict, pairs: int, min_pairs: int, max_pairs: int, floor_sd: float | None) -> dict:
-    """The stopping rule of --mode confirm on the animation-window p99 difference: stop as "different" when the
-    interval excludes 0, from min_pairs on, and the difference also clears what the earlier noise floor
-    (floor_sd, one arm's run-to-run standard deviation) allows for that many pairs; otherwise go on to
-    max_pairs. The second condition is there because a bootstrap interval over three to six values that is
+    """The stopping rule of --mode confirm on the difference of log(animation-window p99): stop as "different" when
+    the interval excludes 0, from min_pairs on, and the difference also clears what the earlier noise floor
+    (floor_sd, one arm's run-to-run standard deviation of log p99) allows for that many pairs; otherwise go on
+    to max_pairs. interval["diff"] and floor_sd are both in log units. The second condition is there because a bootstrap interval over three to six values that is
     looked at after every pair excludes 0 by chance about one time in three."""
     beyond = None
     if floor_sd is not None:
-        beyond = abs(interval["diff"]) >= detectable(floor_sd, pairs)["excludes_zero_from"]
+        beyond = abs(interval["diff"]) >= 1.96 * floor_sd * math.sqrt(2.0 / pairs)
     if interval["excludes_zero"] and pairs >= min_pairs and beyond in (True, None):
         return {"stop": True, "why": "interval excludes 0", "verdict": "different", "beyond_noise_floor": beyond}
     if pairs >= max_pairs:
@@ -898,21 +939,29 @@ NOISE_PREFIX = "- noise-floor"
 
 
 def noise_floor_line(date: str, build: str, config: str, source: str, groups: dict[str, list[list[float]]], note: str) -> str:
-    """One line of RESULTS.md's "Noise floor" list. groups is {metric: [[same-configuration repeats], ...]} for
-    CONFIRM_METRICS; the line gives each metric's pooled standard deviation and what one, three and six
-    pairs can see in the animation p99."""
+    """One line of RESULTS.md's "Noise floor" list. groups is {metric: [[same-configuration repeats in the metric's
+    unit], ...]} for CONFIRM_METRICS. Each metric's pooled standard deviation is given on its own scale: log
+    ones as the sd of the logs and as a percent, the others in their unit; then what one, three and six pairs
+    can see in the animation p99, in percent."""
     cells = [NOISE_PREFIX, date, str(build)[:7], config, source]
-    units = {"anim_p99_ms": "anim p99 sd {} ms", "anim_fps": "fps sd {}", "over50_per_min": "over-50 sd {} /min",
-             "mem_available_mb": "MemAvailable sd {} MB"}
-    p99_sd, freedom = pooled_sd(groups.get("anim_p99_ms") or [])
+    p99_sd, freedom = pooled_sd(groups.get("anim_p99_ms") or [], "log")
     repeats = sum(len(group) for group in groups.get("anim_p99_ms") or [])
     cells.append(f"n={repeats} in {len(groups.get('anim_p99_ms') or [])} groups (df {freedom})")
+    names = {"anim_p99_ms": "log anim p99", "press_p50_ms": "log press p50", "over50_per_min": "log1p over-50",
+             "anim_fps": "fps", "mem_available_mb": "MemAvailable"}
     for metric in CONFIRM_METRICS:
-        value, _ = pooled_sd(groups.get(metric) or [])
-        cells.append(units[metric].format("n/a" if value is None else (round(value) if metric == "mem_available_mb" else round(value, 2))))
+        scale = METRIC_SCALE[metric]
+        value, _ = pooled_sd(groups.get(metric) or [], scale)
+        if value is None:
+            cells.append(f"{names[metric]} sd n/a")
+        elif scale != "abs":
+            cells.append(f"{names[metric]} sd {value:.3f} ({percent(value):.1f} %)")
+        else:
+            cells.append(f"{names[metric]} sd {round(value) if metric == 'mem_available_mb' else round(value, 2)}"
+                         + (" MB" if metric == "mem_available_mb" else ""))
     if p99_sd:
-        cells.append("p99 seen from " + " / ".join(f"{detectable(p99_sd, pairs)['excludes_zero_from']:.1f}" for pairs in (1, 3, 6)) +
-                     " ms with 1 / 3 / 6 pairs")
+        cells.append("p99 seen from " + " / ".join(f"{detectable(p99_sd, pairs, 'log')['excludes_zero_from_percent']:.1f}"
+                                                   for pairs in (1, 3, 6)) + " % with 1 / 3 / 6 pairs")
     else:
         cells.append("p99 floor n/a")
     cells.append(f"`{note}`")
@@ -933,10 +982,62 @@ def insert_noise_line(text: str, line: str) -> str:
 
 
 def rep_metrics(rep: dict) -> dict:
+    """One fight's values of CONFIRM_METRICS in their own units, and the log fields of the log-scale ones."""
     animation = (rep.get("frames") or {}).get("animation") or {}
-    return {"anim_p99_ms": animation.get("p99"), "anim_fps": animation.get("fps") or None,
-            "over50_per_min": animation.get("over50_per_min"),
-            "mem_available_mb": (rep.get("memory") or {}).get("MemAvailable_mb")}
+    press = ((rep.get("latency") or {}).get("toScreen") or {}).get("p50Ms")
+    out = {"anim_p99_ms": animation.get("p99"), "press_p50_ms": press,
+           "over50_per_min": animation.get("over50_per_min"), "anim_fps": animation.get("fps") or None,
+           "mem_available_mb": (rep.get("memory") or {}).get("MemAvailable_mb")}
+    for metric, field in LOG_FIELD.items():
+        value = to_scale(out[metric], METRIC_SCALE[metric])
+        out[field] = None if value is None else round(value, 4)
+    return out
+
+
+def geometric_mean(values: list[float]) -> float | None:
+    logs = [math.log(value) for value in values if value is not None and value > 0]
+    return round(math.exp(sum(logs) / len(logs)), 2) if logs else None
+
+
+CONFIRM_MARK = "<!-- confirm rows are added above this line -->"
+CONFIRM_HEADER = ("| Date (UTC) | Build | Path | A (control) | B | Pairs x fights | Animation p99 A / B ms (geometric mean) | "
+                  "p99 % vs control [95 %] | Press-to-screen p50 % vs control | Over 50 ms % vs control (1 + per min) | "
+                  "fps B - A | MemAvailable B - A MB | Verdict | Note |")
+
+
+def confirm_row(summary: dict) -> str:
+    """One row of RESULTS.md's "Confirm rows" table from a --mode confirm summary."""
+    intervals = summary["intervals"]
+
+    def share(metric: str) -> str:
+        ci = intervals.get(metric)
+        return "not measured" if not ci else f"{ci['percent']:+.1f} % [{ci['percent_low']:+.1f}, {ci['percent_high']:+.1f}]"
+
+    def plain(metric: str) -> str:
+        ci = intervals.get(metric)
+        return "n/a" if not ci else f"{ci['diff']:+g} [{ci['low']:+g}, {ci['high']:+g}]"
+    flat = lambda groups: [value for group in groups for value in group]
+    means = [geometric_mean(flat(summary["values"]["anim_p99_ms"][key])) for key in ("a", "b")]
+    cells = [summary["started_utc"][:10], str(summary.get("build") or "?")[:7], f"{summary['path'].capitalize()}, {summary['route']}",
+             f"`{summary['a'].get('text') or 'as is'}`", f"`{summary['b'].get('text') or 'as is'}`",
+             f"{summary['pairs']} x {summary['reps_per_arm']}", f"{means[0]} / {means[1]}", share("anim_p99_ms"),
+             share("press_p50_ms"), share("over50_per_min"), plain("anim_fps"), plain("mem_available_mb"),
+             str(summary["decision"].get("verdict")), f"`{summary['name']}`"]
+    return "| " + " | ".join(cells) + " |"
+
+
+def insert_confirm_row(text: str, row: str) -> str:
+    """RESULTS.md with the row added to its "Confirm rows" table (created before the standard rows' heading when
+    it is not there)."""
+    if CONFIRM_MARK in text:
+        return text.replace(CONFIRM_MARK, row + "\n" + CONFIRM_MARK, 1)
+    section = ("## Confirm rows\n\nOne row per `--mode confirm` campaign: B against A (the control). The percent columns are "
+               "exp(mean difference of logs) - 1 with the 95 % bootstrap interval; columns in `tools/bench/README.md`.\n\n"
+               + CONFIRM_HEADER + "\n" + "|---" * (CONFIRM_HEADER.count("|") - 1) + "|\n" + row + "\n" + CONFIRM_MARK + "\n\n")
+    heading = "## Standard bench rows"
+    if heading in text:
+        return text.replace(heading, section + heading, 1)
+    return text.rstrip("\n") + "\n\n" + section
 
 
 def validate_screen(summary: dict) -> list[str]:
@@ -952,6 +1053,10 @@ def validate_screen(summary: dict) -> list[str]:
         problems.append("spread missing")
     else:
         problems += [f"spread.{metric} missing" for metric in CONFIRM_METRICS if metric not in summary["spread"]]
+    if not isinstance(summary.get("spread_log"), dict):
+        problems.append("spread_log missing")
+    else:
+        problems += [f"spread_log.{field} missing" for field in LOG_FIELD.values() if field not in summary["spread_log"]]
     for key in ("reuse", "pushed_files", "identical"):
         if key not in summary:
             problems.append(f"{key} missing")
@@ -959,8 +1064,8 @@ def validate_screen(summary: dict) -> list[str]:
 
 
 def validate_confirm(summary: dict) -> list[str]:
-    problems = [f"missing {key}" for key in ("schema", "mode", "name", "started_utc", "a", "b", "pairs", "values", "intervals",
-                                              "decision", "spread", "seed", "share", "ok", "notes") if key not in summary]
+    problems = [f"missing {key}" for key in ("schema", "mode", "name", "started_utc", "a", "b", "pairs", "values", "log_values", "intervals",
+                                              "decision", "spread", "spread_log", "seed", "share", "ok", "notes") if key not in summary]
     if summary.get("mode") != "confirm":
         problems.append("mode")
     for metric in CONFIRM_METRICS:

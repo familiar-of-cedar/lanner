@@ -113,28 +113,54 @@ apply to both. The arms run A, B, A, B, ... as screen-mode arms named `<name>/p0
 launch-level difference shares the session and relaunches the game per arm, a session-level one restarts the
 session per arm, identical arms (an A/A noise run; use `--warmup-reps 1`) share the launch.
 
-After each pair it computes B minus A for the animation-window p99 with a 95 % bootstrap interval (pairs
-resampled, then each arm's fights inside a pair; 10 000 draws; `--seed`, default 20261128, so the same values
-give the same interval). It stops when the interval excludes 0, at least `--min-pairs` (3) are done **and** the
-difference is at least what the earlier noise floor lets that many pairs see (`--noise-sd`, default 2.0 ms, the
-pooled run-to-run sd from `docs/bench/RESULTS.md`); otherwise after `--max-pairs` (6). The second condition matters:
-simulated with no real difference, the interval alone stops falsely in 37 % of campaigns, with it in 9 %; a real
-3 ms difference is called in 74 %, a 5 ms one in 99 %. The same intervals are reported for animation fps, frames
-over 50 ms per minute and MemAvailable. At the end it stops the session and restores everything
-(`--keep-running` leaves it).
+**The metric is log(p99 ms).** After each pair it takes, per pair, mean(log B) - mean(log A) of the animation-window
+p99 over each arm's fights, averages that over the pairs, and reports it as a percent change against A, the
+control: exp(delta) - 1, with a 95 % bootstrap interval (pairs resampled, then each arm's fights inside a pair;
+10 000 draws; `--seed`, default 20261128, so the same values give the same interval). Each metric has its scale
+(`benchlib.METRIC_SCALE`):
 
-`<name>/summary.json`: `mode: confirm`, `a`, `b`, `pairs`, `runs`, `share.levels` (each arm's restart level),
-`values.<metric>.a|b` (per pair, per fight), `intervals.<metric>` (`diff`, `low`, `high`, `pairs`, `seed`, `draws`,
-`excludes_zero`), `decision` (`stop`, `why`, `verdict`, `beyond_noise_floor`), `spread.<metric>.a|b`, `ok`,
-`failure`. Metrics: `anim_p99_ms`, `anim_fps`, `over50_per_min`, `mem_available_mb`.
+| Metric | Scale | Reported as |
+|---|---|---|
+| `anim_p99_ms`: animation-window p99 | log | percent change |
+| `press_p50_ms`: press-to-screen p50 (only with `--with-latency N`) | log | percent change |
+| `over50_per_min`: frames over 50 ms per minute | log1p (it can be 0) | percent change of 1 + the count |
+| `anim_fps` | absolute | fps |
+| `mem_available_mb` | absolute | MB |
 
-A completed confirm run adds one **noise-floor line** to `docs/bench/RESULTS.md` (above the marker comment in its
-"Noise floor" section; `--no-results-row` skips it):
+It stops when the p99 interval excludes 0, at least `--min-pairs` (3) are done **and** the log difference is at least
+what the earlier noise floor lets that many pairs see: 1.96 x `--noise-sd` x sqrt(2 / pairs). `--noise-sd` is the
+run-to-run standard deviation of one arm's log(p99), default **0.052** (5.3 %: the pooled value of the five
+native + bridge pairs in `docs/bench/RESULTS.md`), which makes the guard 8.7 % at three pairs and 6.1 % at six; 0
+turns it off. Otherwise it stops after `--max-pairs` (6). The guard matters: simulated with log-normal noise of
+that size and no real difference, the interval alone stops falsely in 38 % of campaigns, with the guard in 9 %; a
+real 5 % change is called in 44 %, 8 % in 79 %, 13 % in 99.6 %. At the end it stops the session and restores
+everything (`--keep-running` leaves it).
 
-    - noise-floor | date | build | configuration | source | n=<repeats> in <groups> groups (df <n>) | anim p99 sd <ms> | fps sd | over-50 sd /min | MemAvailable sd MB | p99 seen from <1 pair> / <3> / <6> ms with 1 / 3 / 6 pairs | `run name`
+`<name>/summary.json`:
 
-"sd" is the standard deviation within groups of identical arms (for a confirm run: A's fights and B's fights);
-"p99 seen from" is 1.96 x sd x sqrt(2 / pairs).
+| Key | Content |
+|---|---|
+| `mode: confirm`, `a`, `b`, `pairs`, `reps_per_arm`, `runs`, `share.levels` | the arms as read, pairs completed, each arm's run folder and restart level |
+| `values.<metric>.a\|b` | the raw values in the metric's own unit (ms, per minute, fps, MB): one list per pair, one value per fight |
+| `log_values.log_anim_p99\|log_press_p50\|log1p_over50.a\|b` | the same shape, the values on the log scale that is compared |
+| `scales` | `METRIC_SCALE` as used |
+| `intervals.<metric>` | `scale`, `diff` (B minus A on that scale: log units for the log metrics), `low`, `high`, `raw_diff` (plain difference of means in the metric's unit), `pairs`, `reps`, `seed`, `draws`, `level`, `degenerate`, `excludes_zero`; for log scales also `percent`, `percent_low`, `percent_high`; `null` when a value is missing (press-to-screen without the probe) |
+| `decision` | `stop`, `why`, `verdict`, `beyond_noise_floor`, on `intervals.anim_p99_ms` |
+| `noise_sd_log_p99`, `min_pairs`, `max_pairs`, `seed` | the rule's settings |
+| `spread.<metric>.a\|b`, `spread_log.<log field>.a\|b` | `n`, `mean`, `median`, `sd`, `min`, `max`, `range` of every fight of an arm, raw and on the log scale (the `sd` there is the campaign's own log-unit noise) |
+| `ok`, `failure`, `left_running`, `notes` | |
+
+A completed confirm run adds to `docs/bench/RESULTS.md` (`--no-results-row` skips both):
+
+- one row in the **"Confirm rows"** table: date, build, path, A (control), B, pairs x fights, the arms' geometric
+  mean p99, **p99 % vs control** with its interval, press-to-screen p50 % vs control, over-50 % vs control, fps
+  and MemAvailable differences with their intervals, the verdict, the run's name;
+- one **noise-floor line** above the marker comment in the "Noise floor" section:
+
+      - noise-floor | date | build | configuration | source | n=<repeats> in <groups> groups (df <n>) | log anim p99 sd <log units> (<percent> %) | log press p50 sd | log1p over-50 sd | fps sd | MemAvailable sd MB | p99 seen from <1 pair> / <3> / <6> % with 1 / 3 / 6 pairs | `run name`
+
+"sd" is the standard deviation within groups of identical arms (for a confirm run: A's fights and B's fights), on
+the metric's scale; the percent beside a log sd is exp(sd) - 1; "p99 seen from" is exp(1.96 x sd x sqrt(2 / pairs)) - 1.
 
 ## What a run does
 
@@ -249,7 +275,7 @@ counters; open at ui.perfetto.dev), `logs/` (the session's archive from `logs la
 | `steps` | every scripted step with its presses' phone timestamps and what the check screenshot read |
 | `artifacts`, `checks`, `notes` | paths; `quit_through_game_menu`, `config_restored`, `profile_icon`, `early_access_prompts`, `env_lines_after`; anything odd |
 | `phases` | where the wall time went, every mode: `total_s`, `fixed_sleep_s` (sleeps of a set length), `poll_sleep_s` (pauses between looks at something awaited), `by_name.<phase>` (`count`, `seconds`, `fixed_sleep_s`, `poll_sleep_s`) and `items` (each phase in order: `name`, `rep`, `start_s`, `seconds`, `fixed_sleep_s`, `poll_sleep_s`). Phases: `preflight`, `memory-wait`, `steam-start`, `offline-check`, `launch-to-menu`, `fixed-wait`, `continue`, `fight-ready`, `latency`, `capture-start`, `fight` (its fixed sleeps are the settle times, i.e. the measurement), `menu-window`, `capture-finish`, `save-and-quit`, `quit-game`, `stop-session`, `log-pull`, `restore-config`, `analysis`; screen mode adds `attach`, `rep-checks`, `push-files` |
-| screen mode only | `mode: screen`; `reps` (per fight: `index`, `launch`, `rep_in_launch`, `cold`, `warmup`, `checks`, `enemy_hp_start`, `window_ms`, `steps`, `frames` with `overall`/`animation`/`card_plays`/`enemy_turns`, `memory`, `cards`, `monster_moves`, `enemy_hp_checks`, `thermal_end`); `spread` and `spread_warm` (per metric: `n`, `mean`, `median`, `sd`, `min`, `max`, `range` over the measured fights, and over those that were not the first of a launch); `identical`; `reuse`; `pushed_files`; `offline_evidence`; `left_running`. The top-level `frames` are over all measured fights together |
+| screen mode only | `mode: screen`; `reps` (per fight: `index`, `launch`, `rep_in_launch`, `cold`, `warmup`, `checks`, `enemy_hp_start`, `window_ms`, `steps`, `frames` with `overall`/`animation`/`card_plays`/`enemy_turns`, `memory`, `cards`, `monster_moves`, `enemy_hp_checks`, `thermal_end`); `reps[i].metrics` (the five confirm metrics raw, plus `log_anim_p99`, `log_press_p50`, `log1p_over50`); `spread` and `spread_warm` (per metric, raw units: `n`, `mean`, `median`, `sd`, `min`, `max`, `range` over the measured fights, and over those that were not the first of a launch); `spread_log` (the same over the three log fields: its `sd` is the run-to-run noise in log units); `identical`; `reuse`; `pushed_files`; `offline_evidence`; `left_running`. The top-level `frames` are over all measured fights together |
 
 `benchlib.validate_summary` checks a summary against this table (`validate_phases`, `validate_screen` and
 `validate_confirm` the additions); `tools/tests/test_bench_lib.py` covers the frame statistics, window selection,

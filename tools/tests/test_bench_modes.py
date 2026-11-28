@@ -240,7 +240,7 @@ def arguments(name: str, **changes) -> argparse.Namespace:
                   latency_count=0, menu_region="", fight_region="", xcheck=False, keep_config=False, no_results_row=True,
                   mode="screen", reps=2, warmup_reps=0, turns=0, with_latency=0, with_cpu=False, with_perfetto=False,
                   with_pacing=False, push_file=[], restore_pushed=False, stop_after=False, stop=False, restart=False,
-                  max_thermal_status=2, a="", b="", max_pairs=6, min_pairs=3, noise_sd=2.0, seed=benchlib.CONFIRM_SEED,
+                  max_thermal_status=2, a="", b="", max_pairs=6, min_pairs=3, noise_sd=benchlib.NOISE_SD_LOG_P99, seed=benchlib.CONFIRM_SEED,
                   keep_running=False)
     values.update(changes)
     return argparse.Namespace(**values)
@@ -301,6 +301,8 @@ class ModesTest(unittest.TestCase):
         self.assertEqual(len(summary["reps"][0]["cards"]), 9)
         self.assertTrue(summary["identical"]["ok"])
         self.assertEqual(summary["spread"]["anim_p99_ms"]["n"], 2)
+        self.assertEqual(summary["spread_log"]["log_anim_p99"]["mean"], 2.773)
+        self.assertEqual(summary["reps"][0]["metrics"]["log_anim_p99"], 2.7726)
         self.assertEqual(summary["reps"][0]["frames"]["animation"]["p99"], 16.0)
         self.assertTrue(summary["left_running"])
         self.assertEqual((self.phone.phase, self.phone.game, self.phone.screen), ("READY", True, "menu"))
@@ -406,6 +408,12 @@ class ModesTest(unittest.TestCase):
         self.assertEqual(summary["share"]["levels"], ["session"] + ["launch"] * 5)
         self.assertEqual((summary["pairs"], summary["decision"]["why"], summary["decision"]["verdict"]), (3, "max pairs", "no difference shown"))
         self.assertEqual(summary["intervals"]["anim_p99_ms"]["diff"], 0.0)
+        self.assertEqual((summary["intervals"]["anim_p99_ms"]["scale"], summary["intervals"]["anim_p99_ms"]["percent"]), ("log", 0.0))
+        self.assertEqual(summary["intervals"]["over50_per_min"]["scale"], "log1p")
+        self.assertIsNone(summary["intervals"]["press_p50_ms"])
+        self.assertEqual(summary["values"]["anim_p99_ms"]["a"], [[16.0]] * 3)
+        self.assertEqual(summary["log_values"]["log_anim_p99"]["b"], [[benchlib.to_scale(16.0, "log")]] * 3)
+        self.assertEqual(summary["noise_sd_log_p99"], benchlib.NOISE_SD_LOG_P99)
         self.assertEqual((self.phone.phase, self.phone.sessions, self.phone.experiments["godot-render-thread"]), ("IDLE", 1, "Off"))
 
 

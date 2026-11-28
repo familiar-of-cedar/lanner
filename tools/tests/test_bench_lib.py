@@ -440,31 +440,69 @@ class RepeatsTest(unittest.TestCase):
             benchlib.bootstrap_diff_ci([[1.0], [2.0]], [[1.0]])
 
     def test_detectable_differences(self):
-        self.assertEqual(benchlib.detectable(2.0, 1), {"pairs": 1, "se": 2.83, "excludes_zero_from": 5.54, "power80_from": 7.92})
+        self.assertEqual(benchlib.detectable(2.0, 1), {"pairs": 1, "scale": "abs", "se": 2.83, "excludes_zero_from": 5.54, "power80_from": 7.92})
         self.assertEqual(benchlib.detectable(2.0, 6)["excludes_zero_from"], 2.26)
+        one = benchlib.detectable(benchlib.NOISE_SD_LOG_P99, 1, "log")
+        self.assertEqual((one["excludes_zero_from"], one["excludes_zero_from_percent"], one["power80_from_percent"]), (0.1441, 15.5, 22.86))
+        self.assertEqual([benchlib.detectable(0.052, pairs, "log")["excludes_zero_from_percent"] for pairs in (3, 6)], [8.68, 6.06])
+
+    def test_scales(self):
+        self.assertEqual(benchlib.METRIC_SCALE, {"anim_p99_ms": "log", "press_p50_ms": "log", "over50_per_min": "log1p",
+                                                 "anim_fps": "abs", "mem_available_mb": "abs"})
+        self.assertEqual(set(benchlib.METRIC_SCALE), set(benchlib.CONFIRM_METRICS))
+        self.assertAlmostEqual(benchlib.to_scale(37.0, "log"), 3.6109, places=4)
+        self.assertEqual((benchlib.to_scale(0.0, "log1p"), benchlib.to_scale(0.0, "log"), benchlib.to_scale(None, "abs")), (0.0, None, None))
+        self.assertEqual((benchlib.percent(0.0), benchlib.percent(-0.1054), benchlib.percent(0.0953)), (0.0, -10.0, 10.0))
+        self.assertEqual(benchlib.geometric_mean([36.0, 40.0, None]), 37.95)
+
+    def test_log_interval_is_a_percent_change(self):
+        a = [[40.0], [36.0], [38.0]]
+        b = [[36.0], [32.4], [34.2]]
+        interval = benchlib.bootstrap_diff_ci(a, b, scale="log")
+        self.assertEqual((interval["scale"], interval["diff"], interval["percent"], interval["raw_diff"]), ("log", -0.1054, -10.0, -3.8))
+        self.assertTrue(interval["degenerate"])
+        noisy = benchlib.bootstrap_diff_ci([[36.1], [40.0], [35.7], [40.1]], [[30.5], [29.6], [30.5], [30.5]], scale="log")
+        self.assertEqual(noisy, benchlib.bootstrap_diff_ci([[36.1], [40.0], [35.7], [40.1]], [[30.5], [29.6], [30.5], [30.5]], scale="log"))
+        self.assertEqual((noisy["diff"], noisy["percent"], noisy["raw_diff"]), (-0.2252, -20.16, -7.7))
+        self.assertTrue(noisy["percent_low"] < noisy["percent"] < noisy["percent_high"] < 0)
+        self.assertTrue(noisy["excludes_zero"])
+        self.assertNotIn("percent", benchlib.bootstrap_diff_ci(a, b))
+        counts = benchlib.bootstrap_diff_ci([[0.0], [9.0]], [[0.0], [4.0]], scale="log1p")
+        self.assertEqual(counts["diff"], -0.3466)
+        with self.assertRaises(ValueError):
+            benchlib.bootstrap_diff_ci([[0.0]], [[4.0]], scale="log")
+
+    def test_pooled_sd_on_a_log_scale(self):
+        self.assertEqual(benchlib.pooled_sd(self.GROUPS["anim_p99_ms"], "log"), (0.0647, 3))
+        self.assertEqual(benchlib.pooled_sd([[10.0, 10.0 * 1.1], [100.0, 110.0]], "log"), (0.0674, 2))
 
     def test_stopping_rule(self):
         decide = benchlib.confirm_decision
-        clear = {"diff": -7.0, "excludes_zero": True}
-        small = {"diff": -1.0, "excludes_zero": True}
-        none = {"diff": -0.5, "excludes_zero": False}
-        self.assertEqual(decide(clear, 2, 3, 6, 2.0)["why"], "fewer than min pairs")
-        stop = decide(clear, 3, 3, 6, 2.0)
+        floor = benchlib.NOISE_SD_LOG_P99
+        clear = {"diff": -0.19, "excludes_zero": True}
+        small = {"diff": -0.03, "excludes_zero": True}
+        none = {"diff": -0.01, "excludes_zero": False}
+        self.assertEqual(decide(clear, 2, 3, 6, floor)["why"], "fewer than min pairs")
+        stop = decide(clear, 3, 3, 6, floor)
         self.assertEqual((stop["stop"], stop["verdict"], stop["beyond_noise_floor"]), (True, "different", True))
-        self.assertEqual(decide(small, 3, 3, 6, 2.0), {"stop": False, "why": "inside the earlier noise floor", "verdict": None,
-                                                       "beyond_noise_floor": False})
+        self.assertEqual(decide(small, 3, 3, 6, floor), {"stop": False, "why": "inside the earlier noise floor", "verdict": None,
+                                                         "beyond_noise_floor": False})
+        self.assertEqual(decide({"diff": -0.084, "excludes_zero": True}, 3, 3, 6, floor)["stop"], True)
+        self.assertEqual(decide({"diff": -0.083, "excludes_zero": True}, 3, 3, 6, floor)["stop"], False)
         self.assertEqual(decide(small, 3, 3, 6, None)["verdict"], "different")
-        self.assertEqual(decide(small, 6, 3, 6, 2.0)["verdict"], "interval excludes 0 but the difference is inside the earlier noise floor")
-        self.assertEqual(decide(none, 5, 3, 6, 2.0)["stop"], False)
-        self.assertEqual((decide(none, 6, 3, 6, 2.0)["why"], decide(none, 6, 3, 6, 2.0)["verdict"]), ("max pairs", "no difference shown"))
+        self.assertEqual(decide(small, 6, 3, 6, floor)["verdict"], "interval excludes 0 but the difference is inside the earlier noise floor")
+        self.assertEqual(decide(none, 5, 3, 6, floor)["stop"], False)
+        self.assertEqual((decide(none, 6, 3, 6, floor)["why"], decide(none, 6, 3, 6, floor)["verdict"]), ("max pairs", "no difference shown"))
 
     GROUPS = {"anim_p99_ms": [[36.1, 40.0], [35.7, 40.1], [37.2, 36.0]], "anim_fps": [[58.7, 58.6], [58.5, 58.4], [58.5, 58.3]],
-              "over50_per_min": [[10.7, 17.4], [8.0, 12.0], [13.4, 16.0]], "mem_available_mb": [[1633, 1644], [1319, 1627], [1153, 802]]}
+              "over50_per_min": [[10.7, 17.4], [8.0, 12.0], [13.4, 16.0]], "mem_available_mb": [[1633, 1644], [1319, 1627], [1153, 802]],
+              "press_p50_ms": [[91.3, 88.4], [85.8, 89.8], [89.5, 90.5]]}
 
     def test_noise_floor_line(self):
         line = benchlib.noise_floor_line("2026-11-28", "d1ddd2bde", "native, bridge", "full-mode repeats", self.GROUPS, "lab-1 to lab-3")
         self.assertEqual(line, "- noise-floor | 2026-11-28 | d1ddd2b | native, bridge | full-mode repeats | n=6 in 3 groups (df 3) | "
-                               "anim p99 sd 2.45 ms | fps sd 0.1 | over-50 sd 3.36 /min | MemAvailable sd 191 MB | p99 seen from 6.8 / 3.9 / 2.8 ms with 1 / 3 / 6 pairs | `lab-1 to lab-3`")
+                               "log anim p99 sd 0.065 (6.7 %) | log press p50 sd 0.023 (2.4 %) | log1p over-50 sd 0.248 (28.1 %) "
+                               "| fps sd 0.1 | MemAvailable sd 191 MB | p99 seen from 19.6 / 10.9 / 7.6 % with 1 / 3 / 6 pairs | `lab-1 to lab-3`")
         self.assertIn("p99 floor n/a", benchlib.noise_floor_line("d", "b", "c", "s", {"anim_p99_ms": [[1.0]]}, "n"))
 
     def test_noise_lines_go_above_the_standard_rows(self):
@@ -482,20 +520,60 @@ class RepeatsTest(unittest.TestCase):
         stats = benchlib.frame_stats([16.0] * 100, 2000)
         rep = {"index": 1, "rep_in_launch": 1, "warmup": False, "frames": {"animation": stats}, "steps": [], "window_ms": [0, 1],
                "memory": {"MemAvailable_mb": 1500}}
-        self.assertEqual(benchlib.rep_metrics(rep), {"anim_p99_ms": 16.0, "anim_fps": 50.0, "over50_per_min": 0.0, "mem_available_mb": 1500})
+        self.assertEqual(benchlib.rep_metrics(rep), {"anim_p99_ms": 16.0, "press_p50_ms": None, "over50_per_min": 0.0, "anim_fps": 50.0,
+                                                     "mem_available_mb": 1500, "log_anim_p99": 2.7726, "log_press_p50": None,
+                                                     "log1p_over50": 0.0})
+        probed = benchlib.rep_metrics(dict(rep, latency={"toScreen": {"p50Ms": 89.5}}))
+        self.assertEqual((probed["press_p50_ms"], probed["log_press_p50"]), (89.5, 4.4942))
         phases = benchlib.PhaseLog(clock=lambda: 0.0).block()
         screen = {"mode": "screen", "phases": phases, "reps": [rep], "reuse": {}, "pushed_files": [], "identical": {},
-                  "spread": {metric: benchlib.spread([1.0]) for metric in benchlib.CONFIRM_METRICS}}
+                  "spread": {metric: benchlib.spread([1.0]) for metric in benchlib.CONFIRM_METRICS},
+                  "spread_log": {field: benchlib.spread([1.0]) for field in benchlib.LOG_FIELD.values()}}
         self.assertEqual(benchlib.validate_screen(screen), [])
         del screen["reps"][0]["window_ms"]
         del screen["spread"]["anim_fps"]
-        self.assertEqual(benchlib.validate_screen(screen), ["reps[0].window_ms missing", "spread.anim_fps missing"])
+        del screen["spread_log"]["log1p_over50"]
+        self.assertEqual(benchlib.validate_screen(screen), ["reps[0].window_ms missing", "spread.anim_fps missing", "spread_log.log1p_over50 missing"])
         confirm = {"schema": 1, "mode": "confirm", "name": "n", "started_utc": "t", "a": {}, "b": {}, "pairs": 3, "values": {},
-                   "intervals": {metric: None for metric in benchlib.CONFIRM_METRICS}, "decision": {}, "spread": {}, "seed": 1,
-                   "share": {}, "ok": True, "notes": []}
+                   "log_values": {}, "intervals": {metric: None for metric in benchlib.CONFIRM_METRICS}, "decision": {}, "spread": {},
+                   "spread_log": {}, "seed": 1, "share": {}, "ok": True, "notes": []}
         self.assertEqual(benchlib.validate_confirm(confirm), [])
         del confirm["intervals"]["anim_p99_ms"]
         self.assertEqual(benchlib.validate_confirm(confirm), ["intervals.anim_p99_ms missing"])
+
+    def confirm_summary(self):
+        a, b = [[36.1], [40.0], [35.7]], [[30.5], [29.6], [30.5]]
+        values = {metric: {"a": a, "b": b} for metric in benchlib.CONFIRM_METRICS}
+        intervals = {"anim_p99_ms": benchlib.bootstrap_diff_ci(a, b, scale="log"), "press_p50_ms": None,
+                     "over50_per_min": benchlib.bootstrap_diff_ci(a, b, scale="log1p"),
+                     "anim_fps": benchlib.bootstrap_diff_ci([[58.5], [58.6], [58.4]], [[59.7], [59.7], [59.6]]),
+                     "mem_available_mb": benchlib.bootstrap_diff_ci([[1600.0], [1650.0], [1300.0]], [[500.0], [400.0], [520.0]])}
+        return {"started_utc": "2026-11-29T01:00:00Z", "build": "d1ddd2bde", "path": "native", "route": "panvk", "name": "confirm-1",
+                "a": {"text": "route:bridge"}, "b": {"text": "present-dmabuf"}, "pairs": 3, "reps_per_arm": 1, "values": values,
+                "intervals": intervals, "decision": {"verdict": "different"}}
+
+    def test_confirm_row_has_the_percent_against_the_control(self):
+        row = benchlib.confirm_row(self.confirm_summary())
+        self.assertEqual(row.count("|"), benchlib.CONFIRM_HEADER.count("|"))
+        self.assertIn("p99 % vs control", benchlib.CONFIRM_HEADER)
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        self.assertEqual(cells[:7], ["2026-11-29", "d1ddd2b", "Native, panvk", "`route:bridge`", "`present-dmabuf`", "3 x 1", "37.22 / 30.2"])
+        self.assertEqual(cells[7], "-18.9 % [-26.0, -14.6]")
+        self.assertEqual(cells[8], "not measured")
+        self.assertTrue(cells[10].startswith("+1.167 ["))
+        self.assertEqual((cells[12], cells[13]), ("different", "`confirm-1`"))
+
+    def test_confirm_rows_go_in_their_own_table_above_the_standard_rows(self):
+        text = "# Bench results\n\n## Standard bench rows\n\n| a |\n|---|\n| row |\n"
+        once = benchlib.insert_confirm_row(text, "| one |")
+        twice = benchlib.insert_noise_line(benchlib.insert_confirm_row(once, "| two |"), "- noise-floor | x")
+        self.assertTrue(twice.endswith("| row |\n"))
+        self.assertEqual(twice.count("## Confirm rows"), 1)
+        self.assertLess(twice.index(benchlib.CONFIRM_HEADER), twice.index("| one |"))
+        self.assertLess(twice.index("| one |"), twice.index("| two |"))
+        self.assertLess(twice.index("| two |"), twice.index(benchlib.CONFIRM_MARK))
+        self.assertLess(twice.index(benchlib.CONFIRM_MARK), twice.index("## Standard bench rows"))
+        self.assertIn("- noise-floor | x", twice)
 
 
 if __name__ == "__main__":

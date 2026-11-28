@@ -16,11 +16,21 @@ Earlier campaigns (menu only), from the linked notes:
 
 Run-to-run spread of same-configuration repeats: one line per set, added by hand from existing runs or by
 `tools/bench/run.py --mode confirm` (fields in `tools/bench/README.md`). "sd" is the standard deviation within groups of
-identical arms; "p99 seen from" is the animation-p99 difference whose 95 % interval just excludes 0 with that many A/B pairs.
+identical arms: of log(value) for the animation p99 and the press-to-screen p50, of log(1 + value) for frames over
+50 ms per minute (each also as a percent, exp(sd) - 1), in the metric's own unit for fps and MemAvailable. "p99 seen
+from" is the percent change of the animation p99 whose 95 % interval just excludes 0 with that many A/B pairs.
 
-- noise-floor | 2026-11-28 | 21a1157, c56cc02, d1ddd2b | native, bridge | full mode, 5 pairs of same-configuration repeats (lab 1 to 3) | n=10 in 5 groups (df 5) | anim p99 sd 1.96 ms | fps sd 0.1 | over-50 sd 2.67 /min | MemAvailable sd 156 MB | p99 seen from 5.4 / 3.1 / 2.2 ms with 1 / 3 / 6 pairs | `fight-native-bridge-2/3, lab2-fight-native-bridge-1/2, lab3-control-1/2, lab3-zram-late-1/2, lab3-all-1/2`
-- noise-floor | 2026-11-28 | 21a1157 | native, panvk, `present-dmabuf` | full mode, 1 pair | n=2 in 1 groups (df 1) | anim p99 sd 0.64 ms | fps sd 0.07 | over-50 sd 1.91 /min | MemAvailable sd 98 MB | p99 seen from 1.8 / 1.0 / 0.7 ms with 1 / 3 / 6 pairs | `fight-native-panvk-dmabuf-2/3`
+- noise-floor | 2026-11-28 | 21a1157, c56cc02, d1ddd2b | native, bridge | full mode, 5 pairs of same-configuration repeats (lab 1 to 3) | n=10 in 5 groups (df 5) | log anim p99 sd 0.052 (5.3 %) | log press p50 sd 0.018 (1.8 %) | log1p over-50 sd 0.199 (22.0 %) | fps sd 0.1 | MemAvailable sd 156 MB | p99 seen from 15.5 / 8.7 / 6.1 % with 1 / 3 / 6 pairs | `fight-native-bridge-2/3, lab2-fight-native-bridge-1/2, lab3-control-1/2, lab3-zram-late-1/2, lab3-all-1/2`
+- noise-floor | 2026-11-28 | 21a1157 | native, panvk, `present-dmabuf` | full mode, 1 pair | n=2 in 1 groups (df 1) | log anim p99 sd 0.021 (2.1 %) | log press p50 sd 0.009 (0.9 %) | log1p over-50 sd 0.212 (23.7 %) | fps sd 0.07 | MemAvailable sd 98 MB | p99 seen from 6.0 / 3.5 / 2.4 % with 1 / 3 / 6 pairs | `fight-native-panvk-dmabuf-2/3`
 <!-- noise-floor lines are added above this line -->
+
+## Confirm rows
+
+One row per `--mode confirm` campaign: B against A (the control). The percent columns are exp(mean difference of logs) - 1 with the 95 % bootstrap interval; columns in `tools/bench/README.md`.
+
+| Date (UTC) | Build | Path | A (control) | B | Pairs x fights | Animation p99 A / B ms (geometric mean) | p99 % vs control [95 %] | Press-to-screen p50 % vs control | Over 50 ms % vs control (1 + per min) | fps B - A | MemAvailable B - A MB | Verdict | Note |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+<!-- confirm rows are added above this line -->
 
 ## Standard bench rows
 

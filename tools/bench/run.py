@@ -1442,6 +1442,7 @@ class ScreenBench(Bench):
                              "enemy_turns": benchlib.window_stats(frames, benchlib.animation_windows(rep["steps"], ("end_turn",)))}
             rep["memory"] = benchlib.sampler_summary(samples, start, end)
             rep["enemy_hp_checks"] = [step["enemy_hp"] for step in rep["steps"] if "enemy_hp" in step]
+            rep["metrics"] = benchlib.rep_metrics(rep)
             before, after = rep["counts"]
             if before and after and game_log:
                 rep["cards"] = game_log["cards"][before[1]:after[1]]
@@ -1456,6 +1457,7 @@ class ScreenBench(Bench):
             "mode": "screen", "turns": self.args.turns or None, "reps": self.reps,
             "spread": {metric: benchlib.spread([value[metric] for value in values]) for metric in benchlib.CONFIRM_METRICS},
             "spread_warm": {metric: benchlib.spread([value[metric] for value in warm]) for metric in benchlib.CONFIRM_METRICS},
+            "spread_log": {field: benchlib.spread([value[field] for value in values]) for field in benchlib.LOG_FIELD.values()},
             "identical": {"ok": not differences, "problems": differences,
                           "basis": "enemy bar full at each start, the scripted health checks, and on the native engine the cards and enemy moves the game logged"},
             "reuse": self.reuse, "pushed_files": self.pushed + self.restored_files,
@@ -1564,14 +1566,14 @@ class ScreenBench(Bench):
         (self.dir / "summary.json").write_text(json.dumps(summary, indent=1))
         spread = summary["spread"]
         self.log(f"done: ok={summary['ok']} reps {spread['anim_p99_ms']['n']} | animation p99 median {spread['anim_p99_ms']['median']} "
-                 f"(range {spread['anim_p99_ms']['min']}-{spread['anim_p99_ms']['max']}) fps {spread['anim_fps']['median']} | "
+                 f"(range {spread['anim_p99_ms']['min']}-{spread['anim_p99_ms']['max']}, sd of log {summary['spread_log']['log_anim_p99']['sd']}) fps {spread['anim_fps']['median']} | "
                  f"restart level {self.reuse.get('level')} | left running {summary['left_running']} | {self.dir}/summary.json")
         return 0 if summary["ok"] else 1
 
 
 def run_confirm(args: argparse.Namespace) -> int:
-    """--mode confirm: A and B in turn, each a screen-mode arm, until the interval on the animation p99 difference
-    excludes 0 (and clears the earlier noise floor) or --max-pairs."""
+    """--mode confirm: A and B in turn, each a screen-mode arm, until the interval on the difference of
+    log(animation p99) excludes 0 (and clears the earlier noise floor) or --max-pairs."""
     top = OUT_ROOT / args.name
     if top.exists() and any(top.iterdir()):
         print(f"{top} already has files: pick another --name", file=sys.stderr)
@@ -1611,8 +1613,9 @@ def run_confirm(args: argparse.Namespace) -> int:
         pairs = pair
         for metric in benchlib.CONFIRM_METRICS:
             a, b = values[metric]["a"], values[metric]["b"]
-            if all(value is not None for group in a + b for value in group):
-                intervals[metric] = benchlib.bootstrap_diff_ci(a, b, seed=args.seed)
+            scale = benchlib.METRIC_SCALE[metric]
+            if all(benchlib.to_scale(value, scale) is not None for group in a + b for value in group):
+                intervals[metric] = benchlib.bootstrap_diff_ci(a, b, seed=args.seed, scale=scale)
             else:
                 intervals[metric] = None
         if intervals["anim_p99_ms"] is None:
@@ -1620,7 +1623,8 @@ def run_confirm(args: argparse.Namespace) -> int:
             break
         decision = benchlib.confirm_decision(intervals["anim_p99_ms"], pair, args.min_pairs, args.max_pairs, args.noise_sd)
         ci = intervals["anim_p99_ms"]
-        print(f"pair {pair}: animation p99 B-A {ci['diff']} ms [{ci['low']}, {ci['high']}] -> "
+        print(f"pair {pair}: animation p99 B vs A {ci['percent']:+.1f} % [{ci['percent_low']:+.1f}, {ci['percent_high']:+.1f}] "
+              f"(log {ci['diff']}, {ci['raw_diff']:+.1f} ms) -> "
               f"{'stop: ' + str(decision['verdict']) if decision['stop'] else 'go on: ' + decision['why']}", flush=True)
         if decision["stop"]:
             break
@@ -1638,9 +1642,15 @@ def run_confirm(args: argparse.Namespace) -> int:
         "a": dict(arms["a"], text=args.a), "b": dict(arms["b"], text=args.b),
         "ok": failure is None, "failure": failure, "pairs": pairs, "reps_per_arm": args.reps, "runs": runs,
         "share": {"levels": share, "what": "restart level of each arm in order: none = same game launch, launch = same session, session = new session"},
-        "values": values, "intervals": intervals, "seed": args.seed, "noise_sd_ms": args.noise_sd,
+        "values": values,
+        "log_values": {field: {key: [[benchlib.to_scale(value, benchlib.METRIC_SCALE[metric]) for value in group]
+                                     for group in values[metric][key]] for key in ("a", "b")}
+                       for metric, field in benchlib.LOG_FIELD.items()},
+        "scales": benchlib.METRIC_SCALE, "intervals": intervals, "seed": args.seed, "noise_sd_log_p99": args.noise_sd,
         "min_pairs": args.min_pairs, "max_pairs": args.max_pairs, "decision": decision,
         "spread": {metric: {key: benchlib.spread(flat(values[metric][key])) for key in ("a", "b")} for metric in benchlib.CONFIRM_METRICS},
+        "spread_log": {field: {key: benchlib.spread([benchlib.to_scale(value, benchlib.METRIC_SCALE[metric]) for value in flat(values[metric][key])])
+                               for key in ("a", "b")} for metric, field in benchlib.LOG_FIELD.items()},
         "left_running": left_running, "notes": notes,
     }
     problems = benchlib.validate_confirm(summary)
@@ -1652,7 +1662,8 @@ def run_confirm(args: argparse.Namespace) -> int:
         config = f"{args.path}, {args.route}, A `{args.a or 'as is'}` / B `{args.b or 'as is'}`"
         line = benchlib.noise_floor_line(started[:10], build or "?", config, f"confirm, {pairs} pairs x {args.reps} reps", groups, args.name)
         results = REPO / "docs/bench/RESULTS.md"
-        results.write_text(benchlib.insert_noise_line(results.read_text(), line))
+        text = benchlib.insert_confirm_row(results.read_text(), benchlib.confirm_row(summary))
+        results.write_text(benchlib.insert_noise_line(text, line))
     print(f"confirm: ok={failure is None} pairs {pairs} verdict {decision.get('verdict')} | {top}/summary.json", flush=True)
     return 0 if failure is None else 1
 
@@ -1694,8 +1705,9 @@ def main() -> int:
     parser.add_argument("--b", default="", help="confirm: arm B")
     parser.add_argument("--max-pairs", type=int, default=6)
     parser.add_argument("--min-pairs", type=int, default=3)
-    parser.add_argument("--noise-sd", type=float, default=2.0,
-                        help="confirm: run-to-run sd of one arm's animation p99 in ms from earlier repeats (docs/bench/RESULTS.md); 0 turns that check off")
+    parser.add_argument("--noise-sd", type=float, default=benchlib.NOISE_SD_LOG_P99,
+                        help="confirm: run-to-run sd of one arm's log(animation p99) from earlier repeats (docs/bench/RESULTS.md; "
+                             "0.052 is 5.3 %%); 0 turns that check off")
     parser.add_argument("--seed", type=int, default=benchlib.CONFIRM_SEED)
     parser.add_argument("--keep-running", action="store_true", help="confirm: leave the last arm's session up")
     args = parser.parse_args()
