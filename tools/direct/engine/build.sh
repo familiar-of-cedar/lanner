@@ -104,7 +104,10 @@ case "$TARGET" in
     # platform/android/java/lib/libs/release/<abi>/. The host module consumes this aar.
     cd "$G/platform/android/java"
     ls lib/libs/release/*/libgodot_android.so
-    ./gradlew --no-daemon -q :lib:assembleTemplateRelease -Pperform_signing=false
+    # Godot's gradle file would run scons itself with its own options; the libraries are already built, so that
+    # task is left out. It still looks for a scons executable while configuring.
+    PATH=$(dirname "$(command -v "$SCONS")"):$PATH ./gradlew --no-daemon -q :lib:assembleTemplateRelease \
+      -x :lib:compileGodotNativeLibsTemplateReleaseArm64 -Pperform_signing=false
     O=$W/out/aar; mkdir -p "$O"
     command cp -f lib/build/outputs/aar/godot-lib.template_release.aar "$O/godot-lib.template_release.aar"
     ( cd "$O" && sha256sum godot-lib.template_release.aar > SHA256SUMS )
