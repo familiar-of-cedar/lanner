@@ -53,7 +53,7 @@ in six fight runs).
 | 9 | Frame cap | `Engine.MaxFps` from the game's settings. The sleep is at the end of the iteration (`add_frame_delay`), so the order is flush, work, present, sleep: the sample-to-present time is W, not T. Nothing to gain by moving the sleep | 0 | VERIFIED: `main/main.cpp` 4909 |
 | 10 | Swapchain → gamescope | 3 images, V-Sync "Enabled"; gamescope's WSI layer asks the driver for MAILBOX and latches one commit per 120 Hz vblank. At 60 fps nothing queues | 0 to 8.3 ms, 4 on average | VERIFIED in `present-architecture.md` section 1; the average is INFERRED |
 | 11 | gamescope composite (bridge only) | On the bridge the session forces `gamescope_composite_force=1`, so each game frame takes one more gamescope pass before it is handed on | **about 8 ms (one refresh)** | INFERRED from the rows: bridge 63.9 ms and 3.90 frames to the changed frame against 55.6 ms and 3.44 on PanVK + `present-dmabuf`, same T and same game |
-| 12 | Lanner's compositor | Receives the frame, blits it, `vkQueuePresentKHR` | **2.5 to 5 ms** | VERIFIED: `presentUs − changeUs` p50 per run (4.4 to 5.1 on the bridge, 1.7 to 2.7 on PanVK) |
+| 12 | Lanner's compositor | Receives the frame, blits it, `vkQueuePresentKHR` | **2.5 to 5 ms** | VERIFIED: `presentUs − changeUs` p50 per run (2.5 to 5.1 on the bridge, 1.7 to 2.7 on PanVK) |
 | 13 | SurfaceFlinger → panel | FIFO swapchain, `desiredPresentTime` 0 | **20 to 27 ms** (2.5 to 3 refreshes) | VERIFIED: `displayUs − presentUs` p50 per run; the driver's display timing |
 
 Sum on the bridge: 8.5 + 17 + 8 (W) + 4 + 8 + unlocated ≈ 64 ms to the changed frame, + 25 ms = 89 ms. Measured:
@@ -76,7 +76,7 @@ the time: `toChangedFrame = T/2 + s + (1 + j)·T + D` once stage 5's frame is co
 | PanVK, software present, fight (180) | 28.4 | 83.4 | 3.28 | 40.8 | 12.4 (W = T there: the present blocks) |
 | Venus, fight (60) | 19.7 | 57.4 | 3.65 | 27.8 | 23.3 |
 
-- **The delay is quantised in game frames** (the count is 3, 4 or 5 in 98 % of presses) **and partly scales with
+- **The delay is quantised in game frames** (the count is 3, 4 or 5 in 1737 of 1760 answered presses) **and partly scales with
   frame time.** VERIFIED.
 - **Two-point fit, 60 against 120 cap on the bridge:** `toChangedFrame = a·T + b` gives a = 2.3 frames and b =
   25 ms; for `toScreen`, a = 2.5 and b = 45 ms. Each point has 3 ms of run-to-run noise, so a is 2.3 ± 0.8. The
@@ -94,9 +94,9 @@ the time: `toChangedFrame = T/2 + s + (1 + j)·T + D` once stage 5's frame is co
 - Proton on the bridge is the same game code on Wine and has the same count (3.70 at T 19.4): the delay is the
   game's and Godot's, not our engine build's. VERIFIED rows.
 
-`godot-render-thread` (`--render-thread separate`) has no latency run in a fight; in `mali-10a-gpu-1.md` it
-lowered the frame rate on PanVK. It moves the draw to another thread and so adds up to a frame between the
-process step and the present; it is not a latency fix. INFERRED.
+`godot-render-thread` (`--render-thread separate`) has no latency run: no bench run had it on. In
+`mali-10a-gpu-1.md` it left the menu's frame rate on PanVK where it was. It hands the draw to another thread,
+which can only add time between the process step and the present; it is not a latency fix. INFERRED.
 
 ## 2. What the game does with a press (local inspection, v0.114.0)
 
