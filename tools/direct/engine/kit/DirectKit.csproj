@@ -1,0 +1,13 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+  <!-- Lanner Direct: no code of ours runs from here. Publishing this for a runtime identifier collects what a
+       stock Godot 4.5.1 C# export for that platform would ship: the .NET runtime pack (Mono on android-*; Mono
+       on linux-x64 with UseMonoRuntime) and stock GodotSharp.dll. build_kit.sh drops DirectKit.* afterwards. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>disable</Nullable>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+</Project>
