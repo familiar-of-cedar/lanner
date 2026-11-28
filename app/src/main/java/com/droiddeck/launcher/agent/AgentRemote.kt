@@ -293,8 +293,8 @@ object AgentRemote {
         latch.await(15, java.util.concurrent.TimeUnit.SECONDS)
         val file = File(dir, com.droiddeck.launcher.session.SessionScreenshot.FILE)
         if (!ok || !file.isFile) return err("SCREENSHOT_FAILED", "no picture")
-        val ok = upload("$id.jpg", file.readBytes())
-        return JSONObject().put("ok", ok).put("path", "$OUTBOX/$id.jpg").put("bytes", file.length())
+        val sent = upload("$id.jpg", file.readBytes())
+        return JSONObject().put("ok", sent).put("path", "$OUTBOX/$id.jpg").put("bytes", file.length())
     }
 
     private fun uiShot(id: String, upload: (String, ByteArray) -> Boolean): JSONObject {
