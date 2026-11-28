@@ -209,26 +209,48 @@ def csv_mean(rows: list[dict], start_ms: int, end_ms: int, columns: tuple[str, .
 
 def parse_top(text: str) -> list[dict]:
     """`top -H -b -d N -n M -o PID,TID,%CPU,CMD,NAME`: mean %CPU per (process, thread) over every
-    iteration but the first (toybox prints totals since boot in the first)."""
+    iteration but the first (toybox prints totals since boot in the first). Now and then toybox charges
+    a process's threads with their time since they started in one iteration. Such a process is left
+    out of that iteration: one of its threads reads over 100 (more than a core), or its sum is over
+    its median iteration by more than 100."""
     iterations: list[dict[tuple[str, str], float]] = []
+    spoiled: list[set[str]] = []
     current: dict[tuple[str, str], float] | None = None
     for line in text.splitlines():
         if re.match(r"\s*PID\s+TID", line):
             current = {}
             iterations.append(current)
+            spoiled.append(set())
             continue
         found = re.match(r"\s*(\d+)\s+(\d+)\s+([\d.]+)\s(.{15})\s(\S+)", line)
         if found and current is not None:
             key = (found.group(5), found.group(4).strip())
-            current[key] = current.get(key, 0.0) + float(found.group(3))
-    used = iterations[1:]
+            value = float(found.group(3))
+            if value > 100.0:
+                spoiled[-1].add(key[0])
+            current[key] = current.get(key, 0.0) + value
+    used = list(zip(iterations[1:], spoiled[1:]))
     if not used:
         return []
-    totals: dict[tuple[str, str], float] = {}
-    for iteration in used:
+    sums: dict[str, list[float]] = {}
+    for iteration, _ in used:
+        per_process: dict[str, float] = {}
         for key, value in iteration.items():
-            totals[key] = totals.get(key, 0.0) + value
-    rows = [{"process": key[0], "thread": key[1], "cpu_pct": round(value / len(used), 1)} for key, value in totals.items()]
+            per_process[key[0]] = per_process.get(key[0], 0.0) + value
+        for process in {key[0] for it, _ in used for key in it}:
+            sums.setdefault(process, []).append(per_process.get(process, 0.0))
+    for process, values in sums.items():
+        middle = sorted(values)[len(values) // 2]
+        for index, value in enumerate(values):
+            if value > middle + 100.0:
+                used[index][1].add(process)
+    totals: dict[tuple[str, str], float] = {}
+    for iteration, bad in used:
+        for key, value in iteration.items():
+            if key[0] not in bad:
+                totals[key] = totals.get(key, 0.0) + value
+    counted = {process: sum(1 for _, bad in used if process not in bad) for process in {key[0] for key in totals}}
+    rows = [{"process": key[0], "thread": key[1], "cpu_pct": round(value / counted[key[0]], 1)} for key, value in totals.items()]
     return sorted(rows, key=lambda row: -row["cpu_pct"])
 
 
