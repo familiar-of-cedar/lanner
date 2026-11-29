@@ -47,3 +47,5 @@ jobs:
           gh release view latest >/dev/null 2>&1 || \
             gh release create latest --title latest --notes "APK from run $RUN_ID" --target "${{ github.sha }}"
           gh release upload latest lanner.apk kestrel.apk --clobber
+          # The download page carries the risk-accept text on every publish (task 227).
+          gh release edit latest --notes-file .github/latest-release-notes.md
