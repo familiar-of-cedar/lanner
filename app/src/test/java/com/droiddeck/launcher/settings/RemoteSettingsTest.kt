@@ -1,7 +1,7 @@
 package com.droiddeck.launcher.settings
 
 import android.content.Context
-import androidx.test.core.app.ApplicationProvider
+import org.robolectric.RuntimeEnvironment
 import com.droiddeck.launcher.agent.AgentAccess
 import com.droiddeck.launcher.agent.AgentEnv
 import com.droiddeck.launcher.agent.AgentException
@@ -18,7 +18,7 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class RemoteSettingsTest {
-    private val context: Context get() = ApplicationProvider.getApplicationContext()
+    private val context: Context get() = RuntimeEnvironment.getApplication()
 
     private fun call(method: String, request: String) = RemoteSettings.handle(context, method, JSONObject(request))
     private fun code(r: JSONObject) = r.optJSONObject("error")?.optString("code")
