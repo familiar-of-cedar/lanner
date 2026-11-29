@@ -43,6 +43,7 @@ class App : Application() {
         com.droiddeck.launcher.update.KadbInstaller.register(this)
         com.droiddeck.launcher.session.AutoTest.schedule(this)
         com.droiddeck.launcher.agent.AgentRemote.start(this)
+        com.droiddeck.launcher.agent.LabAgentControl.start(this)
         com.droiddeck.launcher.telemetry.DeviceStatus.registerLiveSection(this)
     }
 

@@ -2267,6 +2267,10 @@
     <string name="theme_white_red">Scarlet Snow</string>
     <string name="theme_white_red_detail">White surfaces with red accents.</string>
     <string name="autotest_channel">Test runs</string>
+    <string name="lab_agent">Lab agent</string>
+    <string name="lab_agent_hint">Lets Claude run CPU test jobs from Claude\'s server, only while the phone is down: screen off, charging, not moved for 2 minutes and not used for 5. Picking it up, waking or unplugging it stops a job within a second. Skips jobs below 50% battery or when warm. Needs Pair with Claude.</string>
+    <string name="lab_agent_notification">Lanner lab agent is on</string>
+    <string name="lab_agent_unpaired">not paired: turn on Remote control and Pair with Claude</string>
     <string name="remote_channel">Remote control</string>
     <string name="remote_notification">Lanner remote control is on</string>
     <string name="remote_notification_shell">Ran a shell command at %1$s</string>
