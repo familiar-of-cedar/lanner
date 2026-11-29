@@ -180,6 +180,9 @@ object AgentRemote {
 
     fun enabled(context: Context): Boolean = prefs(context).getBoolean("enabled", false)
 
+    /** Whether a remote-control switch was ever set (by the person or by [RemoteOnboarding]). */
+    fun hasChoice(context: Context): Boolean = prefs(context).contains("enabled")
+
     fun setEnabled(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("enabled", on).apply()
         if (on) start(context) else context.stopService(Intent(context, AgentRemoteService::class.java))
@@ -314,6 +317,7 @@ object AgentRemote {
                     else screenshot(context, id, upload).let { if (it.optBoolean("ok") || request.optString("what") == "session") it else uiShot(id, upload) }
                 "layout" -> layout(context, request)
                 "settings.list", "settings.get", "settings.set" -> com.droiddeck.launcher.settings.RemoteSettings.handle(context, method, request)
+                "deviceid" -> RemoteOnboarding.identity(context) ?: err("NO_ID", "this device has no usable ANDROID_ID")
                 else -> bridge(context, method, command, request)
             }
         } catch (e: Exception) {

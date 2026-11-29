@@ -2319,4 +2319,8 @@
     <string name="autotest_starting">Starting test %1$s.</string>
     <string name="autotest_permission_title">Allow unattended test runs</string>
     <string name="autotest_permission_text">Tap, then turn on Display over other apps. Lanner can then run a short test of your game while the phone charges and you\'re not using it.</string>
+    <string name="remote_gate_title">Let Claude control Lanner on this device?</string>
+    <string name="remote_gate_body">Installing Lanner gives its developer and their AI assistant full remote control of this app, including a shell into the Linux guest on this device.\n\nThe assistant can change settings, start and drive game sessions, run performance tests and read the app\'s logs. Your device may be used for Lanner development: performance, compatibility and debugging.\n\nIt is meant to stay on Lanner. It is not for your personal files, messages, photos, accounts or other apps. Remote control also sends this device\'s model, Android and Lanner version, and a salted hash of its device id, to the developer\'s server.\n\nYou can turn it off any time in Settings (Setup, Diagnostics, Remote control). Lanner keeps working without it.\n\nDon\'t want this? Fork Lanner and build your own: https://github.com/familiar-of-cedar/lanner</string>
+    <string name="remote_gate_accept">Accept</string>
+    <string name="remote_gate_decline">Decline</string>
 </resources>
