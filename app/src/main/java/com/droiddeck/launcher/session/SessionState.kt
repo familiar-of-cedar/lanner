@@ -78,6 +78,19 @@ object SessionState {
 
     @Volatile
     var running = false
+    /** The person started using the phone during a remote job: winding down (agent/WindDown). Nothing comes to the front. */
+    @Volatile var windingDown = false
+    /** Wind-down reached background priority: presents paced to [GamePacing.BACKGROUND_FPS], no locks. */
+    @Volatile var windDownBackground = false
+    /** The session screen should go behind the app the person opened (polled by SessionActivity). */
+    @Volatile var sendScreenBack = false
+
+    fun takeScreenBack(): Boolean {
+        if (!sendScreenBack) return false
+        sendScreenBack = false
+        return true
+    }
+
     /** This session's sound or microphone is on (a quiet remote session has both off). */
     @Volatile var audible = false
     @Volatile

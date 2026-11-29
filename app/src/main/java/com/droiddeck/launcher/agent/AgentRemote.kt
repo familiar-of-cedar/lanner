@@ -247,19 +247,32 @@ object AgentRemote {
     private fun run(context: Context, id: String, command: JSONObject, upload: (String, ByteArray) -> Boolean): JSONObject {
         val method = command.optString("method")
         val request = command.optJSONObject("request") ?: JSONObject()
-        if (method in FRONT_ONLY) {
+        // The person started using the phone during a remote job: only state, screenshot and stop until it has wound down.
+        if (RemoteWindDown.active && !RemoteWindDown.allows(method))
+            return err("WINDING_DOWN", "$method not now: the phone is in use, winding down (only ${WindDown.ALLOWED.joinToString("/")})")
+        val windingStop = RemoteWindDown.active && method == "stop"
+        if (method in FRONT_ONLY && !windingStop) {
             val gate = RemoteGate.decide(method, gateSignals(context))
             if (!gate.allowed) return err("NOT_NOW", "$method not now: ${gate.reason}").put("gate", gate.json())
             if (gate.quiet && (method == "start" || method == "autotest")) RemoteQuiet.request()
+            // Acting while the person isn't in Lanner makes this a remote job: their use of the phone winds it down.
+            if (gate.reason != "Lanner in front" && method != "stop" && method != "hide") RemoteWindDown.remoteOwned = true
         }
+        if (method == "start" || method == "wake" || method == "hide" || method == "autotest") RemoteWindDown.selfAction()
         // A remote driver is a player: no idle frame cap or idle stop while commands come in.
         if (method != "ping" && method != "state" && method != "logs" && method != "update") com.droiddeck.launcher.session.SessionState.input()
         if (method in SHELL) announce?.invoke(context.getString(R.string.remote_notification_shell,
             java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date())))
+        if (method in FRONT_ONLY) RemoteWindDown.busy = method
         return try {
             when (method) {
                 "ping" -> com.droiddeck.launcher.telemetry.DeviceStatus.json(context).put("ok", true)
                     .put("gate", RemoteGate.decide("start", gateSignals(context)).json())
+                    .put("windDown", JSONObject().put("active", RemoteWindDown.active)
+                        .put("phase", RemoteWindDown.machine.phase.name.lowercase()).put("why", RemoteWindDown.machine.why)
+                        .put("last", RemoteWindDown.lastReport))
+                "stop" -> if (windingStop) { SessionService.stop(context); JSONObject().put("ok", true).put("windingDown", true) }
+                    else bridge(context, method, command, request)
                 "update" -> com.droiddeck.launcher.update.SelfUpdate.remoteUpdate(context)
                 "start" -> startSession(context, request)
                 "wake" -> wake(context)
@@ -271,21 +284,27 @@ object AgentRemote {
                     latch.await(30, java.util.concurrent.TimeUnit.SECONDS)
                     JSONObject().put("ok", true).put("message", message)
                 }
-                "screenshot" -> if (request.optString("what") == "ui") uiShot(id, upload)
+                // Winding down: never wake the session to the front for a picture; the app's own windows only.
+                "screenshot" -> if (request.optString("what") == "ui" || RemoteWindDown.active) uiShot(id, upload)
                     else screenshot(context, id, upload).let { if (it.optBoolean("ok") || request.optString("what") == "session") it else uiShot(id, upload) }
                 "layout" -> layout(context, request)
-                else -> {
-                    val extras = Bundle().apply { putString(AgentBridgeProvider.EXTRA_REQUEST,
-                        Base64.encodeToString(request.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)) }
-                    val json = context.contentResolver.call("${context.packageName}.agent", method,
-                        command.optString("arg").takeIf { command.has("arg") && !command.isNull("arg") }, extras)
-                        ?.getString(AgentBridgeProvider.RESULT_JSON)
-                    if (json == null) err("NO_RESPONSE", "no response") else JSONObject(json)
-                }
+                else -> bridge(context, method, command, request)
             }
         } catch (e: Exception) {
             err("COMMAND_FAILED", "${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            if (method in FRONT_ONLY) RemoteWindDown.busy = null
         }
+    }
+
+    /** The agent bridge's own methods, as droiddeckctl calls them over adb. */
+    private fun bridge(context: Context, method: String, command: JSONObject, request: JSONObject): JSONObject {
+        val extras = Bundle().apply { putString(AgentBridgeProvider.EXTRA_REQUEST,
+            Base64.encodeToString(request.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)) }
+        val json = context.contentResolver.call("${context.packageName}.agent", method,
+            command.optString("arg").takeIf { command.has("arg") && !command.isNull("arg") }, extras)
+            ?.getString(AgentBridgeProvider.RESULT_JSON)
+        return if (json == null) err("NO_RESPONSE", "no response") else JSONObject(json)
     }
 
     private fun startSession(context: Context, request: JSONObject): JSONObject {
@@ -443,6 +462,7 @@ class AgentRemoteService : Service() {
     @Volatile private var running = false
     private var worker: Thread? = null
     private var serverWorker: Thread? = null
+    private var windWorker: Thread? = null
     /** Screen on / unlock count as use for [RemoteGate]'s idle clock (the accessibility service doesn't see the power key). */
     private var screenReceiver: android.content.BroadcastReceiver? = null
 
@@ -454,20 +474,41 @@ class AgentRemoteService : Service() {
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, com.droiddeck.launcher.FrontEndActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, AgentRemoteService::class.java).setAction(ACTION_HARD_STOP),
+            PendingIntent.FLAG_IMMUTABLE)
         fun note(text: String?) = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_session)
             .setContentTitle(getString(R.string.remote_notification))
             .apply { if (text != null) setContentText(text) }
+            // Stop: everything remote (a remote session, a lab job, a wind-down) stops at once.
+            .addAction(Notification.Action.Builder(null, getString(R.string.remote_notification_stop), stop).build())
             .setContentIntent(open).setOngoing(true).build()
+        if (intent?.action == ACTION_HARD_STOP) {
+            Log.i("AgentRemote", "Stop on the remote-control notification")
+            RemoteWindDown.pressStop()
+            if (running) return START_STICKY
+        }
         startForeground(NOTIFICATION, note(null))
         AgentRemote.announce = { text -> runCatching { manager?.notify(NOTIFICATION, note(text)) } }
         if (!AgentRemote.enabled(this) || !AgentRemote.reachable(this)) { stopSelf(); return START_NOT_STICKY }
         running = true
         if (screenReceiver == null) screenReceiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(c: Context?, i: Intent?) = UserActivity.touched()
+            override fun onReceive(c: Context?, i: Intent?) {
+                UserActivity.touched()
+                if (i?.action == Intent.ACTION_USER_PRESENT) RemoteWindDown.used("unlock")
+            }
         }.also { registerReceiver(it, android.content.IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_USER_PRESENT) }) }
         if (worker?.isAlive != true) {
             worker = Thread({ AgentRemote.loop(applicationContext) { running } }, "agent-remote").apply { start() }
+        }
+        if (windWorker?.isAlive != true) {
+            windWorker = Thread({
+                while (running) {
+                    runCatching { RemoteWindDown.tick(applicationContext) { AgentRemote.announce?.invoke(it) } }
+                        .onFailure { Log.w("AgentRemote", "wind-down tick: $it") }
+                    try { Thread.sleep(RemoteWindDown.TICK_MS) } catch (_: InterruptedException) { break }
+                }
+            }, "remote-wind-down").apply { start() }
         }
         if (serverWorker?.isAlive != true) {
             serverWorker = Thread({ RemotePairing.loop(applicationContext) { running } }, "agent-remote-server").apply { start() }
@@ -482,11 +523,13 @@ class AgentRemoteService : Service() {
         AgentRemote.announce = null
         worker?.interrupt()
         serverWorker?.interrupt()
+        windWorker?.interrupt()
         super.onDestroy()
     }
 
     companion object {
         private const val CHANNEL = "remote"
         private const val NOTIFICATION = 0x4b7e59
+        const val ACTION_HARD_STOP = "com.droiddeck.launcher.REMOTE_HARD_STOP"
     }
 }

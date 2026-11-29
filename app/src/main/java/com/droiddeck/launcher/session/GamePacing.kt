@@ -67,6 +67,8 @@ object GamePacing {
 
     const val IDLE_PACE_MS = 60_000L
     const val IDLE_FPS = 15
+    /** Winding down (agent/WindDown): the lowest rate Lanner paces to, whatever the game's cap. */
+    const val BACKGROUND_FPS = 10
     const val IDLE_STOP_MS = 45 * 60_000L
 
     /** Writes [fps] to [file] whole (a rename), so the layer never reads half a number. */

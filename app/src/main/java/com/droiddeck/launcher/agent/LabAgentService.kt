@@ -71,9 +71,10 @@ class LabAgentService : Service(), SensorEventListener {
         override fun onReceive(context: Context, intent: Intent) {
             val now = SystemClock.elapsedRealtime()
             when (intent.action) {
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> { screenOn = true; screenOffSince = null; interrupt = "user" }
+                Intent.ACTION_SCREEN_ON -> { screenOn = true; screenOffSince = null; interrupt = interrupt ?: "screen on" }
+                Intent.ACTION_USER_PRESENT -> { screenOn = true; screenOffSince = null; interrupt = interrupt ?: "unlock" }
                 Intent.ACTION_SCREEN_OFF -> { screenOn = false; screenOffSince = now }
-                Intent.ACTION_POWER_DISCONNECTED -> { charging = false; interrupt = "user" }
+                Intent.ACTION_POWER_DISCONNECTED -> { charging = false; interrupt = interrupt ?: "unplugged" }
                 Intent.ACTION_POWER_CONNECTED -> charging = true
                 Intent.ACTION_BATTERY_CHANGED -> readBattery(intent)
             }
@@ -93,7 +94,7 @@ class LabAgentService : Service(), SensorEventListener {
         val cur = event.values.copyOf()
         if (LabDown.moved(lastSample, cur)) {
             lastMotion = SystemClock.elapsedRealtime()
-            interrupt = "user"
+            interrupt = interrupt ?: "moved"
         }
         lastSample = cur
     }
@@ -122,6 +123,7 @@ class LabAgentService : Service(), SensorEventListener {
             if (android.os.Build.VERSION.SDK_INT >= 29) getSystemService(PowerManager::class.java)?.currentThermalStatus ?: -1 else -1
         override fun nowMs() = SystemClock.elapsedRealtime()
         override fun interrupted() = interrupt
+        override fun stopPressed() = RemoteWindDown.stopPressed
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
