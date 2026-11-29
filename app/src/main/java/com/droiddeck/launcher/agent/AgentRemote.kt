@@ -50,6 +50,8 @@ import java.net.URL
  * test; "layout" gets ({"op": "get", "id"}), replaces ({"op": "set", "layout": {...}}) or resets
  * ({"op": "reset"}) the Slay the Spire 2 pad or a "remote.*" layout. The bridge's "ui" drives the app by
  * hand: {"op": "tap"|"swipe", "x"/"fx", "y"/"fy", ...} and {"op": "back"}, never on the Debugging tools switch.
+ * "settings.list" / "settings.get" / "settings.set" read and change any setting in [com.droiddeck.launcher.settings.SettingsRegistry]
+ * except the Remote control switch and its pairing, which only the phone can change (the owner's kill switch).
  * "update" checks the fork's latest APK now and downloads it; it installs only through the same checks and the
  * system's confirmation on the front screen, or, with Install updates over Wireless debugging on and the phone idle
  * on the charger, over Wireless debugging with no prompt. "hide" goes to the home screen, as pressing Home does. "wake" turns the screen on and shows the running session over

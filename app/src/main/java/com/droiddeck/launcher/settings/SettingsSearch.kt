@@ -36,7 +36,7 @@ object SettingsLink {
     const val SCHEME = "lanner"
     const val HOST = "settings"
     const val WEB = "https://apps.comb.chat/lab-api/s/"
-    private val ID = Regex("[a-z0-9_.-]{1,64}")
+    private val ID = Regex("[a-z0-9][a-z0-9_.-]{0,63}")
 
     fun app(id: String) = "$SCHEME://$HOST/$id"
     fun web(id: String) = WEB + id

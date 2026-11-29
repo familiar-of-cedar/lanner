@@ -22,7 +22,7 @@ class SettingsRegistryTest {
         assertEquals("duplicate ids", ids.size, ids.toSet().size)
         val sections = SettingsRegistry.sections.map { it.id }.toSet()
         for (s in all) {
-            assertTrue("bad id ${s.id}", Regex("[a-z0-9_.-]{1,64}").matches(s.id))
+            assertTrue("bad id ${s.id}", Regex("[a-z0-9][a-z0-9_.-]{0,63}").matches(s.id))
             assertTrue("${s.id} title", s.title.isNotBlank())
             assertTrue("${s.id} description", s.description.isNotBlank())
             assertTrue("${s.id} section ${s.section}", s.section in sections)
