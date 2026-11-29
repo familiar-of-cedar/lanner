@@ -116,6 +116,14 @@ class PhoneUiLayoutTest {
         screenshot("settings-steam-paper")
     }
 
+    @Test @Config(qualifiers = "w411dp-h3200dp-420dpi")
+    fun beforeSettingsAdvancedTall() {
+        SetupTabs.current = SETUP_ADVANCED
+        showSettings()
+        compose.mainClock.advanceTimeBy(1_000)
+        screenshot("before-advanced-tall")
+    }
+
     @Test fun advancedEndsWithTheBuildLineAndCopiesIt() {
         showSettings()
         compose.onAllNodesWithText(context.getString(R.string.setup_tab_advanced)).onFirst().performScrollTo().performClick()
