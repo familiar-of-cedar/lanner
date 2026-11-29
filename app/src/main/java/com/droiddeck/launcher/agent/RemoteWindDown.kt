@@ -69,18 +69,27 @@ object RemoteWindDown {
                 stopPressedAt = 0
                 return
             }
+            // Floating in the small window (RemotePip): using other apps is expected; only video, low battery or
+            // closing the window (onStop, after which it no longer floats) wind it down.
+            if (RemotePip.floating) {
+                notedAt = useAt
+                if (now - pipCheckedAt < PIP_CHECK_MS) return
+                pipCheckedAt = now
+                val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                val screenOn = (context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+                val why = RemotePip.mustWindDown(screenOn && audio.isMusicActive && AgentRemote.videoTagged(audio), battery(context))
+                    ?: return
+                begin(now, "small window: $why", announce)
+                return
+            }
             val at = useAt
             if (at <= notedAt) return
             notedAt = at
             if (!jobRunning()) return
-            machine.begin(now, useWhy ?: "use")
-            SessionState.windingDown = true
-            Log.i(TAG, "the person is using the phone (${useWhy}): winding down")
-            announce("Winding down (${useWhy}): finishing the current step")
+            begin(now, useWhy ?: "use", announce)
             return
         }
-        val battery = (context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager)
-            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).let { if (it in 0..100) it else -1 }
+        val battery = battery(context)
         val action = machine.tick(WindDown.Inputs(now, busy != null, battery, SessionState.running,
             SessionState.running && SteamGameProcess.running(), stopPressed))
         when (action) {
@@ -109,6 +118,19 @@ object RemoteWindDown {
             WindDown.Action.REPORT -> report(context, announce)
         }
     }
+
+    private fun begin(now: Long, why: String, announce: (String) -> Unit) {
+        machine.begin(now, why)
+        SessionState.windingDown = true
+        Log.i(TAG, "winding down: $why")
+        announce("Winding down ($why): finishing the current step")
+    }
+
+    private fun battery(context: Context) = (context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager)
+        .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).let { if (it in 0..100) it else -1 }
+
+    private const val PIP_CHECK_MS = 5_000L
+    private var pipCheckedAt = 0L
 
     private fun report(context: Context, announce: (String) -> Unit) {
         val json = JSONObject(machine.timings()).put("line", machine.line())

@@ -612,7 +612,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
             SessionEvents.record("agent.start_requested", mapOf("mode" to SessionState.mode))
             // A signed remote start: the operator can't unlock the phone, so the session shows over the
             // lock screen and turns the screen on, or it renders unseen and screenshots come back empty.
-            if (intent.getBooleanExtra(SessionService.EXTRA_REMOTE, false)) showOverLockScreen("remote.start")
+            // Into the small window instead while the person uses another app (RemotePip): no lock-screen show, no screen on.
+            remotePipLaunch = intent.getBooleanExtra(com.droiddeck.launcher.agent.AgentRemote.EXTRA_PIP, false) &&
+                com.droiddeck.launcher.agent.RemotePip.take()
+            if (intent.getBooleanExtra(SessionService.EXTRA_REMOTE, false) && !remotePipLaunch) showOverLockScreen("remote.start")
         }
         if (intent.action == SessionService.ACTION_REMOTE_WAKE) showOverLockScreen("remote.wake")
         intent.getStringExtra(com.droiddeck.launcher.session.AutoTest.EXTRA_ID)?.let { id ->
@@ -742,6 +745,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
         pip = com.droiddeck.launcher.session.SessionPipController(this, ::pipBounds, ::showPipUi)
         surfaceView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> pip.refresh() }
         pip.refresh()
+        if (remotePipLaunch) uiHandler.post { floatForRemote() }
 
         updateOnScreenControls()
         WaylandCompositor.setFirstFrameListener(firstFrameListener)
@@ -4009,6 +4013,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (secondScreenMode != SecondScreenMode.NONE && secondScreenPresentation == null) showSecondScreen(secondScreenMode)
         else openDualScreenControls()
         startedScreens++
+        // A screen floating in picture-in-picture may never be resumed; screenshots still need its pixels.
+        if (::surfaceView.isInitialized) com.droiddeck.launcher.agent.AgentRemote.capture = { dir, done ->
+            com.droiddeck.launcher.session.SessionScreenshot.capture(window, surfaceView, dir, uiHandler, done)
+        }
         SessionState.screenShown = true
         SessionService.setActivityVisible(this, true, sessionActivityDisplayId)
         updateBottomGame()
@@ -4023,12 +4031,43 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
         contentResolver.unregisterContentObserver(refreshSettingObserver)
         if (!screenIsOff()) closeSecondScreen(reset = false)
         startedScreens = (startedScreens - 1).coerceAtLeast(0)
+        // The person closed the small window a remote command opened: that's a "stop", wind it down.
+        if (com.droiddeck.launcher.agent.RemotePip.owned && SessionState.running && !isChangingConfigurations && !screenIsOff()) {
+            com.droiddeck.launcher.agent.RemotePip.owned = false
+            com.droiddeck.launcher.agent.RemoteWindDown.used("closed the small window")
+        }
         updateBottomGame()
         if (startedScreens == 0) {
             SessionState.screenShown = false
             SessionService.setActivityVisible(this, false, sessionActivityDisplayId)
         }
         super.onStop()
+    }
+
+    private var remotePipLaunch = false
+
+    /**
+     * A remote start opened this screen with ActivityOptions.makeLaunchIntoPip, so it should be floating already. If
+     * Android ignored that, float it now, and failing that send it to the back: never stay full screen over the
+     * person's app.
+     */
+    private fun floatForRemote() {
+        if (isFinishing || isDestroyed) return
+        if (isInPictureInPictureMode) {
+            SessionEvents.record("remote.pip_start", emptyMap())
+            pip.changed(true)
+            return
+        }
+        val entered = runCatching {
+            enterPictureInPictureMode(android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(android.util.Rational(16, 9)).build())
+        }.getOrDefault(false)
+        SessionEvents.record("remote.pip_fallback", mapOf("entered" to entered))
+        if (!entered) {
+            com.droiddeck.launcher.agent.RemotePip.owned = false
+            SessionState.pipActive = false
+            moveTaskToBack(true)
+        }
     }
 
     /** Shows this screen over the lock screen and turns the screen on (unattended runs and signed remote commands only). */

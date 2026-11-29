@@ -86,16 +86,19 @@ object AgentRemote {
         val video = playing && videoTagged(audio)
         val battery = (context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager)
             .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).let { if (it in 0..100) it else -1 }
-        val audible = com.droiddeck.launcher.session.SessionState.running && com.droiddeck.launcher.session.SessionState.audible
+        val running = com.droiddeck.launcher.session.SessionState.running
+        val audible = running && com.droiddeck.launcher.session.SessionState.audible
         return RemoteGate.Signals(screenOn, keyguard.isKeyguardLocked, Front.inFront, UserActivity.idleMs(), video, playing,
-            if (screenOn) proximityNear(context) else null, battery, audible)
+            if (screenOn) proximityNear(context) else null, battery, audible,
+            pipAllowed = RemotePip.usable(context), sessionInPip = running && com.droiddeck.launcher.session.SessionState.pipActive,
+            sessionRunning = running)
     }
 
     /**
      * While media plays: a player tagged movie, or a media player that is neither music nor speech (untagged:
      * we can't tell it from video). The list can include paused players, so this errs towards "video".
      */
-    private fun videoTagged(audio: android.media.AudioManager): Boolean = runCatching {
+    internal fun videoTagged(audio: android.media.AudioManager): Boolean = runCatching {
         audio.activePlaybackConfigurations.any {
             val a = it.audioAttributes
             a.usage == android.media.AudioAttributes.USAGE_MEDIA && a.contentType != android.media.AudioAttributes.CONTENT_TYPE_MUSIC &&
@@ -130,12 +133,17 @@ object AgentRemote {
         val inFront: Boolean get() = resumed > 0
         override fun onActivityResumed(activity: android.app.Activity) { resumed++ }
         override fun onActivityPaused(activity: android.app.Activity) { if (resumed > 0) resumed-- }
-        override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) = Unit
+        /** Session screens alive (created, not destroyed): a start into the small window can't reuse one without taking the screen. */
+        @Volatile var sessionScreens = 0
+            private set
+        override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) { if (activity is SessionActivity) sessionScreens++ }
         override fun onActivityStarted(activity: android.app.Activity) = Unit
         override fun onActivityStopped(activity: android.app.Activity) = Unit
         override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) = Unit
-        override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        override fun onActivityDestroyed(activity: android.app.Activity) { if (activity is SessionActivity && sessionScreens > 0) sessionScreens-- }
     }
+    /** On a remote start: open the session in the small window ([RemotePip]). */
+    const val EXTRA_PIP = "com.droiddeck.launcher.REMOTE_PIP"
     const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMT+65aqf0U2FwtVFb6Rr0pw4nM7fWkxesQZKimBdLXPwcyQan9OunMKPMW2T+Vts9GlRcjw3HFmBgClRskoUnA=="
 
     /** Notification text updater, set by the running service. */
@@ -251,10 +259,19 @@ object AgentRemote {
         if (RemoteWindDown.active && !RemoteWindDown.allows(method))
             return err("WINDING_DOWN", "$method not now: the phone is in use, winding down (only ${WindDown.ALLOWED.joinToString("/")})")
         val windingStop = RemoteWindDown.active && method == "stop"
+        var pipStart = false
         if (method in FRONT_ONLY && !windingStop) {
             val gate = RemoteGate.decide(method, gateSignals(context))
             if (!gate.allowed) return err("NOT_NOW", "$method not now: ${gate.reason}").put("gate", gate.json())
             if (gate.quiet && (method == "start" || method == "autotest")) RemoteQuiet.request()
+            if (gate.pip && method == "start") {
+                if (Front.sessionScreens > 0) return err("NOT_NOW", "start not now: a session screen is still open in the background " +
+                    "(opening it would take the screen)").put("gate", gate.json())
+                RemotePip.request()
+                pipStart = true
+            }
+            // Driving a session already in the small window (even one the person floated) makes it ours there.
+            if (gate.pip && (method == "input" || method == "launch")) RemotePip.owned = true
             // Acting while the person isn't in Lanner makes this a remote job: their use of the phone winds it down.
             if (gate.reason != "Lanner in front" && method != "stop" && method != "hide") RemoteWindDown.remoteOwned = true
         }
@@ -268,13 +285,15 @@ object AgentRemote {
             when (method) {
                 "ping" -> com.droiddeck.launcher.telemetry.DeviceStatus.json(context).put("ok", true)
                     .put("gate", RemoteGate.decide("start", gateSignals(context)).json())
+                    .put("smallWindow", JSONObject().put("setting", RemotePip.enabled(context)).put("usable", RemotePip.usable(context))
+                        .put("floating", RemotePip.floating).put("inPip", com.droiddeck.launcher.session.SessionState.pipActive))
                     .put("windDown", JSONObject().put("active", RemoteWindDown.active)
                         .put("phase", RemoteWindDown.machine.phase.name.lowercase()).put("why", RemoteWindDown.machine.why)
                         .put("last", RemoteWindDown.lastReport))
                 "stop" -> if (windingStop) { SessionService.stop(context); JSONObject().put("ok", true).put("windingDown", true) }
                     else bridge(context, method, command, request)
                 "update" -> com.droiddeck.launcher.update.SelfUpdate.remoteUpdate(context)
-                "start" -> startSession(context, request)
+                "start" -> startSession(context, request, pipStart)
                 "wake" -> wake(context)
                 "hide" -> hide(context)
                 "autotest" -> {
@@ -307,7 +326,7 @@ object AgentRemote {
         return if (json == null) err("NO_RESPONSE", "no response") else JSONObject(json)
     }
 
-    private fun startSession(context: Context, request: JSONObject): JSONObject {
+    private fun startSession(context: Context, request: JSONObject, pip: Boolean = false): JSONObject {
         val appId = request.optInt("appId", 0)
         val url = request.optString("steamUrl").takeIf { it.startsWith("steam://") }
             ?: if (appId > 0) "steam://rungameid/$appId" else null
@@ -318,8 +337,17 @@ object AgentRemote {
             .putExtra(SessionService.EXTRA_MODE, SessionService.MODE_STEAM)
             .putExtra(SessionService.EXTRA_REMOTE, true)
         url?.let { intent.putExtra(SessionService.EXTRA_STEAM_URL, it) }
-        context.startActivity(intent)
-        return JSONObject().put("ok", true).put("steamUrl", url)
+        if (!pip) {
+            context.startActivity(intent)
+            return JSONObject().put("ok", true).put("steamUrl", url)
+        }
+        // Straight into picture-in-picture: the person's app keeps the screen and the focus (Android 13+).
+        intent.putExtra(EXTRA_PIP, true)
+        val params = android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build()
+        context.startActivity(intent, android.app.ActivityOptions.makeLaunchIntoPip(params).toBundle())
+        val until = SystemClock.elapsedRealtime() + 5_000
+        while (!com.droiddeck.launcher.session.SessionState.pipActive && SystemClock.elapsedRealtime() < until) Thread.sleep(100)
+        return JSONObject().put("ok", true).put("steamUrl", url).put("pip", com.droiddeck.launcher.session.SessionState.pipActive)
     }
 
     /** Whether the screen is off or the lock screen is up, so the session's surface is not drawn. */
