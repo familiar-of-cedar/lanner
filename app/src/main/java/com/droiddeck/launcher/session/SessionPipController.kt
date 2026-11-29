@@ -28,7 +28,9 @@ class SessionPipController(
         PipPolicy.eligible(SessionState.running, SessionState.firstFrameSeen, SessionState.phase,
             SessionState.suspended, automatic)
 
-    fun automatic() = !suppressAuto && SessionPrefs.pipAutoEnter(activity) && eligible(true)
+    /** Also for a session a remote command opened in the small window: leaving it full screen floats it again. */
+    fun automatic() = !suppressAuto && (SessionPrefs.pipAutoEnter(activity) || com.droiddeck.launcher.agent.RemotePip.owned) &&
+        eligible(true)
 
     fun refresh(force: Boolean = false) {
         if (!supported(activity)) return

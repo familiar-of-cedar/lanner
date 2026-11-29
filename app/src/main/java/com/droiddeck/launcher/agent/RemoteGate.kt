@@ -15,6 +15,11 @@ import org.json.JSONObject
  *  4. In the pocket (screen off, or proximity near) or audio playing: only above [MIN_BATTERY] %, and the command
  *     runs "quiet": a session it starts has game sound and microphone off (silent sink: no Android audio output,
  *     so no audio focus, ducking or routing change). A running session with sound refuses everything but "stop".
+ *  5. Small window (Cedar 11-29 05:39, "It can run in picinpic while I chat w you on zulip"; Setup > Diagnostics >
+ *     Remote control > [RemotePip], default on): in use with another app (not idle), instead of refusing, [PIP_METHODS]
+ *     may run with the session in picture-in-picture, never full screen. Same rules as 3 and 4: no video, > 30 %
+ *     battery, always quiet. "start" opens the session straight into the small window; "input"/"launch" need the
+ *     session already floating there (a session hidden in the background isn't brought up: that would take the screen).
  *
  * Pure: [AgentRemote] gathers [Signals]; tests feed numbers.
  */
@@ -38,11 +43,21 @@ object RemoteGate {
         val battery: Int,
         /** A Lanner session is running whose sound or microphone is on. */
         val audibleSession: Boolean,
+        /** The small-window setting is on and this phone can launch straight into picture-in-picture. */
+        val pipAllowed: Boolean = false,
+        /** A Lanner session is running and floats in picture-in-picture. */
+        val sessionInPip: Boolean = false,
+        /** A Lanner session is running. */
+        val sessionRunning: Boolean = false,
     )
 
-    data class Decision(val allowed: Boolean, val quiet: Boolean, val reason: String) {
-        fun json(): JSONObject = JSONObject().put("allowed", allowed).put("quiet", quiet).put("reason", reason)
+    /** [pip]: run with the session in picture-in-picture (a start opens it there). */
+    data class Decision(val allowed: Boolean, val quiet: Boolean, val reason: String, val pip: Boolean = false) {
+        fun json(): JSONObject = JSONObject().put("allowed", allowed).put("quiet", quiet).put("reason", reason).put("pip", pip)
     }
+
+    /** What may run in the small window while the person uses another app (wake/hide/autotest would take the screen). */
+    val PIP_METHODS = setOf("start", "input", "launch", "stop")
 
     fun decide(method: String, s: Signals): Decision {
         if (method !in AgentRemote.FRONT_ONLY) return Decision(true, false, "read-only")
@@ -50,10 +65,14 @@ object RemoteGate {
         if (s.screenOn && !s.locked && s.lannerInFront) return Decision(true, audio, "Lanner in front") // the person is using Lanner
         val hidden = !s.screenOn || s.locked
         val idle = s.idleMs != null && s.idleMs >= IDLE_MS
-        if (!hidden && !idle) return no(when (val ms = s.idleMs) {
-            null -> "in use with another app and idle time is unknown (turn on Lanner's accessibility service)"
-            else -> "in use: touched ${ms / 1000} s ago (needs ${IDLE_MS / 1000} s idle, or the screen off or locked)"
-        })
+        if (!hidden && !idle) {
+            val inUse = when (val ms = s.idleMs) {
+                null -> "in use with another app and idle time is unknown (turn on Lanner's accessibility service)"
+                else -> "in use: touched ${ms / 1000} s ago (needs ${IDLE_MS / 1000} s idle, or the screen off or locked)"
+            }
+            if (!s.pipAllowed) return no(inUse)
+            return smallWindow(method, s)
+        }
         if (s.screenOn && s.videoPlaying) return no("video playing")
         val pocket = !s.screenOn || s.proximityNear == true
         val why = if (hidden) (if (!s.screenOn) "screen off" else "locked") else "idle ${s.idleMs!! / 1000} s"
@@ -66,6 +85,16 @@ object RemoteGate {
             if (s.battery < 0) "$why: battery unknown (needs > $MIN_BATTERY %)" else "$why: battery ${s.battery} % (needs > $MIN_BATTERY %)")
         if (s.audibleSession && method != "stop") return no("$why: a Lanner session with sound or microphone is running")
         return Decision(true, true, "$why (quiet)")
+    }
+
+    private fun smallWindow(method: String, s: Signals): Decision {
+        val why = "in use with another app: small window"
+        if (method !in PIP_METHODS) return no("$why: $method would take the screen (only ${PIP_METHODS.joinToString("/")})")
+        if (s.videoPlaying) return no("$why: video playing")
+        if (method == "start" && s.sessionRunning && !s.sessionInPip) return no("$why: a session is already running in the background")
+        if ((method == "input" || method == "launch") && !s.sessionInPip)
+            return no(if (s.sessionRunning) "$why: the session is in the background, not in the small window" else "$why: no session in the small window")
+        return quiet(method, s, why).let { if (it.allowed) it.copy(pip = true) else it }
     }
 
     private fun no(reason: String) = Decision(false, false, reason)
@@ -109,5 +138,51 @@ object RemoteQuiet {
         val q = fresh(requestedAt, android.os.SystemClock.elapsedRealtime())
         requestedAt = 0L
         return q
+    }
+}
+
+/**
+ * Setup > Diagnostics > Remote control > "Claude may run in a small window while I use the phone" (default on, Cedar
+ * 11-29). [floating]: a session a remote command put in the small window is floating there now; the person's use of
+ * other apps then doesn't wind it down (that's the point), but video in front, battery at or under
+ * [RemoteGate.MIN_BATTERY] % or closing the small window still do.
+ */
+object RemotePip {
+    private const val PREFS = "agent_remote"
+    private const val KEY = "pip"
+    private const val VALID_MS = 120_000L
+    @Volatile private var requestedAt = 0L
+    /** The current session was opened in, or floated to, the small window for a remote command. */
+    @Volatile var owned = false
+
+    fun enabled(context: android.content.Context) =
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(KEY, true)
+
+    fun setEnabled(context: android.content.Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
+    }
+
+    /** The setting is on and Android can launch an activity straight into picture-in-picture (API 33+). */
+    fun usable(context: android.content.Context) = enabled(context) && android.os.Build.VERSION.SDK_INT >= 33 &&
+        com.droiddeck.launcher.session.SessionPipController.supported(context)
+
+    /** A remote start is about to open the session in the small window; read once by the session screen. */
+    fun request() { requestedAt = android.os.SystemClock.elapsedRealtime() }
+
+    fun take(): Boolean {
+        val q = RemoteQuiet.fresh(requestedAt, android.os.SystemClock.elapsedRealtime())
+        requestedAt = 0L
+        if (q) owned = true
+        return q
+    }
+
+    val floating: Boolean get() = owned && com.droiddeck.launcher.session.SessionState.running &&
+        com.droiddeck.launcher.session.SessionState.pipActive
+
+    /** Why a floating remote session must wind down after all, or null. Pure. */
+    fun mustWindDown(videoPlaying: Boolean, battery: Int): String? = when {
+        videoPlaying -> "video playing"
+        battery in 0..RemoteGate.MIN_BATTERY -> "battery $battery %"
+        else -> null
     }
 }

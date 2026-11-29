@@ -388,8 +388,9 @@ class SessionService : Service() {
         SessionState.resumeFailed = false
         manualHold = false
         SessionState.manualPause = false
-        SessionState.pipActive = false
-        pipTask = false
+        // A remote start opened the screen straight in picture-in-picture (agent/RemotePip).
+        SessionState.pipActive = com.droiddeck.launcher.agent.RemotePip.owned
+        pipTask = SessionState.pipActive
         SessionState.program = intent?.getStringExtra(EXTRA_PROGRAM)
         SessionState.programArgs = intent?.getStringArrayExtra(EXTRA_PROGRAM_ARGS)?.toList().orEmpty()
         SessionState.gameId = intent?.getStringExtra(EXTRA_GAME_ID)
@@ -2121,6 +2122,7 @@ class SessionService : Service() {
                 SessionState.manualPause = false
                 SessionState.pipActive = false
                 pipTask = false
+                com.droiddeck.launcher.agent.RemotePip.owned = false
                 SessionState.guestPid = -1
                 com.droiddeck.launcher.agent.AgentGuest.stop()
                 runCatching { com.droiddeck.launcher.agent.AgentEnv.endSession(this) }

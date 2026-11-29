@@ -2290,7 +2290,9 @@
     <string name="version_line_installed">Lanner %1$s</string>
     <string name="setup_about_build">Build</string>
     <string name="remote_control">Remote control</string>
-    <string name="remote_control_hint">Lets Claude drive Lanner with signed commands, from your telemetry repository or, once paired, from Claude\'s server: start a game, send input, take a screenshot, read logs. Input, start and stop run only with the screen off or Lanner in front. Shell commands also need Debugging tools, which only you can turn on here.</string>
+    <string name="remote_control_hint">Lets Claude drive Lanner with signed commands, from your telemetry repository or, once paired, from Claude\'s server: start a game, send input, take a screenshot, read logs. Input, start and stop run only with the screen off, Lanner in front, after 2 minutes without a touch, or in a small window (below). Shell commands also need Debugging tools, which only you can turn on here.</string>
+    <string name="remote_pip">Claude may run in a small window while I use the phone</string>
+    <string name="remote_pip_hint">While you use another app, a start or input from Claude runs with the game in a small picture-in-picture window instead of being refused. Never full screen, never takes the focus from your app. Always muted, only above 30% battery, never while a video plays. Closing the small window winds the session down.</string>
     <string name="remote_pair">Pair with Claude</string>
     <string name="remote_pair_hint">Shows a 6-digit code. Send it to Claude in chat to link this phone.</string>
     <string name="remote_pair_button">Pair</string>

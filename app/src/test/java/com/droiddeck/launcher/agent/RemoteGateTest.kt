@@ -84,4 +84,66 @@ class RemoteGateTest {
         assertFalse(RemoteQuiet.fresh(1_000, 1_000 + 120_001))
         assertFalse(RemoteQuiet.fresh(0, 5_000))
     }
+
+    // Small window (Cedar 11-29 05:39): in use with another app, PiP setting on.
+    private val pipOn = inUse.copy(pipAllowed = true)
+    private val floating = pipOn.copy(sessionRunning = true, sessionInPip = true)
+
+    private fun pip(s: RemoteGate.Signals, m: String) = d(s, m).let {
+        assertTrue("$m should run in the small window: ${it.reason}", it.allowed)
+        assertTrue("$m: pip", it.pip); assertTrue("$m: always quiet", it.quiet) }
+
+    @Test fun inUseStartRunsInTheSmallWindowQuietly() {
+        pip(pipOn, "start")
+        assertTrue(d(pipOn).reason.contains("small window"))
+    }
+
+    @Test fun smallWindowAlsoWithoutTheIdleClock() = pip(pipOn.copy(idleMs = null), "start")
+
+    @Test fun settingOffRefusesAsBefore() {
+        no(inUse.copy(pipAllowed = false, sessionRunning = true, sessionInPip = true), "touched 1 s ago", "input")
+    }
+
+    @Test fun inputAndLaunchReachAFloatingSession() {
+        pip(floating, "input"); pip(floating, "launch"); pip(floating, "stop")
+    }
+
+    @Test fun inputNeedsTheSessionInTheSmallWindow() {
+        no(pipOn, "no session in the small window", "input")
+        no(pipOn.copy(sessionRunning = true), "in the background", "input")
+        no(pipOn.copy(sessionRunning = true), "in the background", "launch")
+        no(pipOn.copy(sessionRunning = true), "already running in the background", "start")
+    }
+
+    @Test fun methodsThatTakeTheScreenAreRefused() {
+        for (m in listOf("wake", "hide", "autotest")) no(floating, "would take the screen", m)
+    }
+
+    @Test fun videoInFrontStillRefuses() {
+        for (m in RemoteGate.PIP_METHODS) no(floating.copy(videoPlaying = true, audioPlaying = true), "video playing", m)
+    }
+
+    @Test fun smallWindowNeedsBatteryOver30() {
+        no(pipOn.copy(battery = 30), "battery 30 %")
+        no(pipOn.copy(battery = -1), "battery unknown")
+        pip(pipOn.copy(battery = 31), "start")
+    }
+
+    @Test fun smallWindowNeverJoinsASessionWithSound() {
+        no(floating.copy(audibleSession = true), "with sound", "input")
+        pip(floating.copy(audibleSession = true), "stop")
+    }
+
+    @Test fun idleAndHiddenPathsUnchangedWithTheSettingOn() {
+        assertFalse(d(idle.copy(pipAllowed = true)).pip)
+        assertFalse(d(off.copy(pipAllowed = true)).pip)
+        assertFalse(d(inUse.copy(lannerInFront = true, pipAllowed = true)).pip)
+    }
+
+    @Test fun floatingSessionWindsDownOnlyForVideoOrLowBattery() {
+        assertEquals(null, RemotePip.mustWindDown(videoPlaying = false, battery = 80))
+        assertEquals(null, RemotePip.mustWindDown(videoPlaying = false, battery = -1))
+        assertEquals("video playing", RemotePip.mustWindDown(videoPlaying = true, battery = 80))
+        assertEquals("battery 30 %", RemotePip.mustWindDown(videoPlaying = false, battery = 30))
+    }
 }
