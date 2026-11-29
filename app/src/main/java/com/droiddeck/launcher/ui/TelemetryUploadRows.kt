@@ -116,3 +116,21 @@ internal fun RemoteControlRows(host: MenuHost) {
             onClick = { pairing.begin(ctx) { } ; tick++ })
     }
 }
+
+/** Setup > Diagnostics > Lab agent (default off): CPU test jobs from Claude's server while the phone is down; see agent/LabAgent. */
+@Composable
+internal fun LabAgentRows(host: MenuHost) {
+    val ctx = LocalContext.current.applicationContext
+    val control = com.droiddeck.launcher.agent.LabAgentControl
+    var on by remember { mutableStateOf(control.enabled(ctx)) }
+    var tick by remember { mutableStateOf(0) }
+    if (on) androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) { kotlinx.coroutines.delay(2_000); tick++ }
+    }
+    val last = if (tick >= 0 && on) control.last(ctx) else null
+    ToggleRow(host, "lab-agent", stringResource(R.string.lab_agent),
+        last?.let { "Last: $it" } ?: stringResource(R.string.lab_agent_hint), on) {
+        control.setEnabled(ctx, it)
+        on = it
+    }
+}

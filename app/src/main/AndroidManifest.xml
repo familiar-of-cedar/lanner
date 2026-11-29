@@ -177,6 +177,9 @@
             android:name=".agent.AgentRemoteService"
             android:exported="false" />
         <service
+            android:name=".agent.LabAgentService"
+            android:exported="false" />
+        <service
             android:name=".session.AutoTestJob"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
