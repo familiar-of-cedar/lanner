@@ -45,7 +45,7 @@ object RemotePairing {
     /** The code on screen while a pairing waits for approval, with its expiry (epoch ms). */
     fun pendingCode(context: Context): Pair<String, Long>? {
         val p = prefs(context)
-        val code = p.getString("code", null) ?: return null
+        val code = p.getString("code", null)?.takeIf { it.isNotEmpty() } ?: return null
         val until = p.getLong("code_until", 0L)
         return if (until > System.currentTimeMillis()) code to until else null
     }
@@ -71,6 +71,9 @@ object RemotePairing {
             try {
                 val token = newToken()
                 val body = JSONObject().put("token_sha256", sha256Hex(token)).put("label", android.os.Build.MODEL ?: "")
+                    .put("model", android.os.Build.MODEL ?: "").put("android", android.os.Build.VERSION.RELEASE ?: "")
+                    .put("app_version", "${com.droiddeck.launcher.BuildConfig.VERSION_NAME} (${com.droiddeck.launcher.BuildConfig.VERSION_CODE})")
+                DeviceFingerprint.of(app)?.let { body.put("fp", it) }
                 val (code, reply) = call("POST", "/pair/start", null, body.toString().toByteArray(Charsets.UTF_8), "application/json")
                 if (code != 200 || reply == null) {
                     prefs(app).edit().putString("error", if (code == 429) "too many codes, wait 10 minutes" else "server said $code").apply()
@@ -80,7 +83,7 @@ object RemotePairing {
                 prefs(app).edit()
                     .putString("pending_token", CredentialCipher.seal(token, CredentialCipher.Keystore).toString())
                     .putString("pair", answer.getString("pair"))
-                    .putString("code", answer.getString("code"))
+                    .putString("code", answer.optString("code"))   // "" when the server approved this fingerprint at once
                     .putLong("code_until", System.currentTimeMillis() + answer.optLong("expires_in", 600) * 1000)
                     .remove("error").commit()
                 changed()
@@ -95,7 +98,8 @@ object RemotePairing {
 
     private fun waitForApproval(app: Context, changed: () -> Unit) {
         val pair = prefs(app).getString("pair", null) ?: return
-        while (pendingCode(app) != null) {
+        // Waits on the pairing itself, not on a code: a fingerprint the server pre-approved has no code to show.
+        while (prefs(app).getString("pair", null) != null && System.currentTimeMillis() < prefs(app).getLong("code_until", 0L)) {
             Thread.sleep(3_000)
             val (code, reply) = runCatching { call("GET", "/pair/poll?pair=$pair", null, null, null) }.getOrDefault(-1 to null)
             when (code) {

@@ -834,6 +834,7 @@ class FrontEndActivity : ComponentActivity() {
         pendingSessionLogExport = savedInstanceState?.getString(KEY_PENDING_SESSION_LOG_EXPORT)?.let(::File)
         if (savedInstanceState == null) readIntegrationIntent(intent)
         readGameIntent(intent)
+        com.droiddeck.launcher.agent.RemoteOnboarding.askIfNeeded(this)
         // A remote settings.set of something this screen caches rebuilds the screen so it shows the new value.
         com.droiddeck.launcher.settings.RemoteSettings.onChanged = { changed ->
             if (changed.rebuildsUi) runOnUiThread { if (!isFinishing && !isDestroyed) recreate() }
