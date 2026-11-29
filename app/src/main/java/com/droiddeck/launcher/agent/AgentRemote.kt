@@ -57,8 +57,9 @@ import java.net.URL
  *
  * Second transport, [RemotePairing]: after "Pair with Claude" the same signed commands also come by long poll from the
  * operator's server (apps.comb.chat/lab-api/remote/inbox), answers go to /remote/outbox/<id>. The signature check is the
- * same, so the server can't run anything by itself either. Commands that act on the phone ([FRONT_ONLY]) run only while
- * the screen is off or Lanner is in front, so they never land in whatever else the person is doing.
+ * same, so the server can't run anything by itself either. Commands that act on the phone ([FRONT_ONLY]) run only when
+ * [RemoteGate] allows (screen off or locked, Lanner in front, or 2 min idle with no video; quiet and > 30 % battery in the
+ * pocket or with audio playing), so they never land in whatever else the person is doing.
  */
 object AgentRemote {
     private const val TAG = "AgentRemote"
@@ -72,11 +73,56 @@ object AgentRemote {
     private const val MAX_DONE = 400
     private val ID = Regex("[A-Za-z0-9_-]{1,64}")
     private val SHELL = setOf("guest", "native", "cdp", "override")
-    /** Methods that act on the phone: only with the screen off or Lanner in front. */
+    /** Methods that act on the phone: only when [RemoteGate] allows. */
     val FRONT_ONLY = setOf("input", "start", "stop", "launch", "wake", "hide", "autotest")
 
-    internal fun allowedNow(method: String, screenOn: Boolean, lannerInFront: Boolean): Boolean =
-        method !in FRONT_ONLY || !screenOn || lannerInFront
+    /** What [RemoteGate] decides from: the phone's state right now. */
+    fun gateSignals(context: Context): RemoteGate.Signals {
+        val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val screenOn = power.isInteractive
+        val playing = audio.isMusicActive
+        val video = playing && videoTagged(audio)
+        val battery = (context.getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager)
+            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY).let { if (it in 0..100) it else -1 }
+        val audible = com.droiddeck.launcher.session.SessionState.running && com.droiddeck.launcher.session.SessionState.audible
+        return RemoteGate.Signals(screenOn, keyguard.isKeyguardLocked, Front.inFront, UserActivity.idleMs(), video, playing,
+            if (screenOn) proximityNear(context) else null, battery, audible)
+    }
+
+    /**
+     * While media plays: a player tagged movie, or a media player that is neither music nor speech (untagged:
+     * we can't tell it from video). The list can include paused players, so this errs towards "video".
+     */
+    private fun videoTagged(audio: android.media.AudioManager): Boolean = runCatching {
+        audio.activePlaybackConfigurations.any {
+            val a = it.audioAttributes
+            a.usage == android.media.AudioAttributes.USAGE_MEDIA && a.contentType != android.media.AudioAttributes.CONTENT_TYPE_MUSIC &&
+                a.contentType != android.media.AudioAttributes.CONTENT_TYPE_SPEECH
+        }
+    }.getOrDefault(true)
+
+    /** One proximity reading (up to 400 ms); null without a sensor or a reading. */
+    private fun proximityNear(context: Context): Boolean? {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+        val sensor = sm.getDefaultSensor(android.hardware.Sensor.TYPE_PROXIMITY) ?: return null
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var near: Boolean? = null
+        val listener = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(e: android.hardware.SensorEvent) { near = e.values[0] < sensor.maximumRange; latch.countDown() }
+            override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) = Unit
+        }
+        val thread = android.os.HandlerThread("remote-proximity").apply { start() }
+        try {
+            if (!sm.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_FASTEST, android.os.Handler(thread.looper))) return null
+            latch.await(400, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } finally {
+            sm.unregisterListener(listener)
+            thread.quitSafely()
+        }
+        return near
+    }
 
     /** Counts Lanner's resumed activities, so a command can tell whether Lanner is in front. */
     object Front : android.app.Application.ActivityLifecycleCallbacks {
@@ -201,9 +247,11 @@ object AgentRemote {
     private fun run(context: Context, id: String, command: JSONObject, upload: (String, ByteArray) -> Boolean): JSONObject {
         val method = command.optString("method")
         val request = command.optJSONObject("request") ?: JSONObject()
-        val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-        if (!allowedNow(method, power.isInteractive, Front.inFront))
-            return err("NOT_NOW", "the phone is in use with another app; $method runs only with the screen off or Lanner in front")
+        if (method in FRONT_ONLY) {
+            val gate = RemoteGate.decide(method, gateSignals(context))
+            if (!gate.allowed) return err("NOT_NOW", "$method not now: ${gate.reason}").put("gate", gate.json())
+            if (gate.quiet && (method == "start" || method == "autotest")) RemoteQuiet.request()
+        }
         // A remote driver is a player: no idle frame cap or idle stop while commands come in.
         if (method != "ping" && method != "state" && method != "logs" && method != "update") com.droiddeck.launcher.session.SessionState.input()
         if (method in SHELL) announce?.invoke(context.getString(R.string.remote_notification_shell,
@@ -211,6 +259,7 @@ object AgentRemote {
         return try {
             when (method) {
                 "ping" -> com.droiddeck.launcher.telemetry.DeviceStatus.json(context).put("ok", true)
+                    .put("gate", RemoteGate.decide("start", gateSignals(context)).json())
                 "update" -> com.droiddeck.launcher.update.SelfUpdate.remoteUpdate(context)
                 "start" -> startSession(context, request)
                 "wake" -> wake(context)
@@ -394,6 +443,8 @@ class AgentRemoteService : Service() {
     @Volatile private var running = false
     private var worker: Thread? = null
     private var serverWorker: Thread? = null
+    /** Screen on / unlock count as use for [RemoteGate]'s idle clock (the accessibility service doesn't see the power key). */
+    private var screenReceiver: android.content.BroadcastReceiver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -412,6 +463,9 @@ class AgentRemoteService : Service() {
         AgentRemote.announce = { text -> runCatching { manager?.notify(NOTIFICATION, note(text)) } }
         if (!AgentRemote.enabled(this) || !AgentRemote.reachable(this)) { stopSelf(); return START_NOT_STICKY }
         running = true
+        if (screenReceiver == null) screenReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) = UserActivity.touched()
+        }.also { registerReceiver(it, android.content.IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_USER_PRESENT) }) }
         if (worker?.isAlive != true) {
             worker = Thread({ AgentRemote.loop(applicationContext) { running } }, "agent-remote").apply { start() }
         }
@@ -423,6 +477,8 @@ class AgentRemoteService : Service() {
 
     override fun onDestroy() {
         running = false
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenReceiver = null
         AgentRemote.announce = null
         worker?.interrupt()
         serverWorker?.interrupt()

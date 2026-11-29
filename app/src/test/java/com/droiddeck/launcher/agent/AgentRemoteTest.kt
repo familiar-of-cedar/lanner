@@ -81,18 +81,6 @@ class AgentRemoteTest {
     }
 
     @Test
-    fun phoneActingCommandsWaitForScreenOffOrLannerInFront() {
-        for (m in listOf("input", "start", "stop", "launch", "wake", "hide", "autotest")) {
-            assertEquals(false, AgentRemote.allowedNow(m, screenOn = true, lannerInFront = false))
-            assertEquals(true, AgentRemote.allowedNow(m, screenOn = false, lannerInFront = false))
-            assertEquals(true, AgentRemote.allowedNow(m, screenOn = true, lannerInFront = true))
-        }
-        for (m in listOf("ping", "state", "screenshot", "ui", "prefs", "logs", "layout")) {
-            assertEquals(true, AgentRemote.allowedNow(m, screenOn = true, lannerInFront = false))
-        }
-    }
-
-    @Test
     fun shippedKeyIsTheRotatedP256Key() {
         val key = java.security.KeyFactory.getInstance("EC")
             .generatePublic(java.security.spec.X509EncodedKeySpec(Base64.decode(AgentRemote.PUBLIC_KEY, Base64.DEFAULT)))
