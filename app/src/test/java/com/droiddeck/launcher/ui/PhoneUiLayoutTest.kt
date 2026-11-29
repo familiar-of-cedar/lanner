@@ -27,6 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import androidx.compose.ui.test.performTextInput
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -114,6 +115,36 @@ class PhoneUiLayoutTest {
         showSettings()
         assertTogglesOnTitleRows()
         screenshot("settings-steam-paper")
+    }
+
+    @Test @Config(qualifiers = "w411dp-h3200dp-420dpi")
+    fun afterSettingsTabTall() {
+        SetupTabs.current = SETUP_SETTINGS
+        showSettings()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithTag("settings-search").assertIsDisplayed()
+        compose.onNodeWithTag("registry-look.theme").assertIsDisplayed()
+        screenshot("after-settings-tall")
+    }
+
+    @Test fun searchFindsSettingsByTheirSynonyms() {
+        SetupTabs.current = SETUP_SETTINGS
+        showSettings()
+        compose.onNodeWithTag("settings-search").performTextInput("voice")
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithTag("registry-sound.mic").assertIsDisplayed()
+        compose.onNodeWithTag("registry-look.theme").assertDoesNotExist()
+        screenshot("after-settings-search")
+    }
+
+    @Test fun aDeepLinkShowsAndHighlightsTheSetting() {
+        SetupTabs.current = SETUP_STEAM
+        SetupTabs.focusSetting = "perf.ram_cap_mb"
+        showSettings()
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.onNodeWithTag("registry-perf.ram_cap_mb").assertIsDisplayed()
+        assertEquals(null, SetupTabs.focusSetting)
+        screenshot("after-settings-deeplink")
     }
 
     @Test fun advancedEndsWithTheBuildLineAndCopiesIt() {

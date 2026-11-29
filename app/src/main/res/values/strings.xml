@@ -2274,6 +2274,15 @@
     <string name="remote_channel">Remote control</string>
     <string name="remote_notification">Lanner remote control is on</string>
     <string name="remote_notification_stop">Stop</string>
+    <string name="settings_tab_all">Settings</string>
+    <string name="settings_search_hint">Search settings</string>
+    <string name="settings_none_found">No setting matches “%1$s”.</string>
+    <string name="settings_advanced">Advanced</string>
+    <string name="settings_copy_link">Copy link</string>
+    <string name="settings_link_copied">Link copied</string>
+    <string name="settings_phone_only">Only on the phone</string>
+    <string name="settings_save">Save</string>
+    <string name="remote_notification_debugging">Debugging tools ON (guest shell)</string>
     <string name="remote_notification_shell">Ran a shell command at %1$s</string>
     <string name="self_update_channel">App updates</string>
     <string name="self_update_notification">Lanner update ready</string>

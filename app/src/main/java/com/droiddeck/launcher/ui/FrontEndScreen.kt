@@ -356,6 +356,7 @@ private fun FrontEndScreenBody(s: FrontEndState, a: FrontEndActions, page: (@Com
             "components" -> a.onComponents(true)
             "setup:launcher" -> { SetupTabs.openLauncher = true; selected = "setup" }
             "setup:integration" -> { SetupTabs.openOverview = true; selected = "setup" }
+            "setup:settings" -> { SetupTabs.current = SETUP_SETTINGS; selected = "setup" }
             else -> selected = target
         }
         a.onNavigated()

@@ -204,7 +204,7 @@ object AgentPrefs {
     fun set(context: Context, file: String, key: String, type: String, value: String?): JSONObject {
         AgentAccess.requireCommands(context)
         validateFile(file)
-        if (file == AgentAccess.PROTECTED_PREFS) throw AgentException("PROTECTED_PREFS", "The agent preferences are set on the device only")
+        if (file in AgentAccess.PROTECTED_FILES) throw AgentException("PROTECTED_PREFS", "The agent and remote-control preferences are set on the device only")
         if (file.isBlank() || key.isBlank()) throw AgentException("INVALID_PREF", "file and key are required")
         val prefs = context.getSharedPreferences(file, Context.MODE_PRIVATE)
         val previous = prefs.all[key]
@@ -231,6 +231,7 @@ object AgentPrefs {
     fun get(context: Context, file: String): JSONObject {
         AgentAccess.requireCommands(context)
         validateFile(file)
+        if (file == "agent_remote_pair") throw AgentException("PROTECTED_PREFS", "The pairing preferences are not readable through the bridge")
         val all = context.getSharedPreferences(file, Context.MODE_PRIVATE).all
         return JSONObject().put("file", file).put("values", JSONObject(all.mapValues { it.value ?: JSONObject.NULL }))
     }

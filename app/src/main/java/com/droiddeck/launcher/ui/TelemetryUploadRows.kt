@@ -96,11 +96,6 @@ internal fun RemoteControlRows(host: MenuHost) {
         remote = it
     }
     if (!remote) return
-    var pip by remember { mutableStateOf(com.droiddeck.launcher.agent.RemotePip.enabled(ctx)) }
-    ToggleRow(host, "remote-pip", stringResource(R.string.remote_pip), stringResource(R.string.remote_pip_hint), pip) {
-        com.droiddeck.launcher.agent.RemotePip.setEnabled(ctx, it)
-        pip = it
-    }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         while (true) { kotlinx.coroutines.delay(1_000); tick++ }
     }
