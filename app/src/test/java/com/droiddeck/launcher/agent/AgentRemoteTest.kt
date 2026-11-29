@@ -68,7 +68,7 @@ class AgentRemoteTest {
         val started = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
         assertEquals(com.droiddeck.launcher.session.SessionService.ACTION_AGENT_START, started.action)
         org.junit.Assert.assertTrue(started.getBooleanExtra(com.droiddeck.launcher.session.SessionService.EXTRA_REMOTE, false))
-        org.junit.Assert.assertFalse(started.getBooleanExtra(AgentRemote.EXTRA_PIP, true))
+        org.junit.Assert.assertFalse(started.hasExtra(AgentRemote.EXTRA_PIP))
     }
 
     @Test
