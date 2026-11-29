@@ -61,12 +61,31 @@ class AgentRemoteTest {
     @Test
     fun remoteStartAsksTheSessionToShowOverTheLockScreen() {
         val app = org.robolectric.RuntimeEnvironment.getApplication()
-        val run = AgentRemote::class.java.getDeclaredMethod("startSession", android.content.Context::class.java, JSONObject::class.java)
+        val run = AgentRemote::class.java.getDeclaredMethod("startSession", android.content.Context::class.java,
+            JSONObject::class.java, Boolean::class.javaPrimitiveType)
         run.isAccessible = true
-        run.invoke(AgentRemote, app, JSONObject().put("appId", 2868840))
+        run.invoke(AgentRemote, app, JSONObject().put("appId", 2868840), false)
         val started = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
         assertEquals(com.droiddeck.launcher.session.SessionService.ACTION_AGENT_START, started.action)
         org.junit.Assert.assertTrue(started.getBooleanExtra(com.droiddeck.launcher.session.SessionService.EXTRA_REMOTE, false))
+        org.junit.Assert.assertFalse(started.getBooleanExtra(AgentRemote.EXTRA_PIP, true))
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34])
+    fun smallWindowStartOpensTheSessionInPictureInPicture() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        com.droiddeck.launcher.session.SessionState.pipActive = true // the screen floats at once here
+        val run = AgentRemote::class.java.getDeclaredMethod("startSession", android.content.Context::class.java,
+            JSONObject::class.java, Boolean::class.javaPrimitiveType)
+        run.isAccessible = true
+        val result = run.invoke(AgentRemote, app, JSONObject().put("appId", 2868840), true) as JSONObject
+        com.droiddeck.launcher.session.SessionState.pipActive = false
+        val started = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(com.droiddeck.launcher.session.SessionService.ACTION_AGENT_START, started.action)
+        org.junit.Assert.assertTrue(started.getBooleanExtra(AgentRemote.EXTRA_PIP, false))
+        org.junit.Assert.assertTrue(result.optBoolean("pip"))
+        org.junit.Assert.assertTrue(RemotePip.enabled(app)) // default on (Cedar)
     }
 
     @Test
