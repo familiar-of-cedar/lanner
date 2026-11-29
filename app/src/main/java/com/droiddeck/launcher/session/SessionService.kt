@@ -1113,12 +1113,15 @@ class SessionService : Service() {
         SessionState.mode == MODE_RUN && SessionState.program == NoSteamLaunch.PROTON_RUN
 
     private fun startAudio(guest: MutableList<String>, sessionDir: File, directAudioPack: Boolean): PulseAudioComponent {
-        val gameSound = SessionPrefs.gameSound(this)
+        // A remote start in the pocket or over someone's audio is quiet: silent sink, no mic, nothing opens Android audio.
+        val quiet = com.droiddeck.launcher.agent.RemoteQuiet.take()
+        val gameSound = SessionPrefs.gameSound(this) && !quiet
         val wantsDirectAudio = gameSound && directAudioPack &&
             (SessionState.mode == MODE_STEAM || noSteamGame()) &&
             SessionPrefs.directAudio(this)
-        val wantsMic = SessionPrefs.micEnabled(this) &&
+        val wantsMic = !quiet && SessionPrefs.micEnabled(this) &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        SessionState.audible = gameSound || wantsMic
         guest.add("BL_MIC_ENABLED=" + if (wantsMic) "1" else "0")
         guest.add("AUDIO_DIRECT_MIC=" + if (wantsMic) "1" else "0")
         val audioDir = File(filesDir, "directaudio").apply { mkdirs() }
@@ -1155,6 +1158,7 @@ class SessionService : Service() {
             guest.addAll(timing)
             Log.i(TAG, "audio: Android output " + (if (lowLatency) "is low-latency; DirectAudio keeps its defaults" else "is not low-latency; DirectAudio uses " + timing.joinToString(" ")))
         }
+        if (quiet) Log.i(TAG, "audio: quiet remote session (game sound and microphone forced off)")
         Log.i(TAG, (if (!gameSound) "audio: game sound off (silent sink; nothing reaches Android output)"
             else "audio: client DirectAudio (in-process sink)") + (if (wantsDirectAudio) " + DirectAudio for games" else "")
             + (if (wantsMic) " + microphone" else "") +

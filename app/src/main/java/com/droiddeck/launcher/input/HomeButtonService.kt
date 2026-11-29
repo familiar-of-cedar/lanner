@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import com.droiddeck.launcher.agent.UserActivity
 
 object SystemKeyCapture {
     private var owner: Any? = null
@@ -65,6 +66,10 @@ class HomeButtonService : AccessibilityService() {
     private var bottomScreen: BottomScreenWatch? = null
 
     override fun onServiceConnected() {
+        // Touch-driven events from every app feed the remote-control idle clock (RemoteGate: 2 min without touch or key).
+        serviceInfo = serviceInfo?.apply { eventTypes = eventTypes or UserActivity.EVENTS }
+        UserActivity.touched()
+        UserActivity.connected = true
         if (bottomScreen == null && BottomScreenGuests.supported()) bottomScreen = BottomScreenWatch(this).also { it.start() }
     }
 
@@ -73,17 +78,26 @@ class HomeButtonService : AccessibilityService() {
         bottomScreen = null
     }
 
-    override fun onKeyEvent(event: KeyEvent) = SystemKeyCapture.onKeyEvent(event)
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) { event?.let { bottomScreen?.onEvent(it) } }
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        UserActivity.touched()
+        return SystemKeyCapture.onKeyEvent(event)
+    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event ?: return
+        if (event.eventType and UserActivity.EVENTS != 0 && event.packageName != packageName) UserActivity.touched()
+        bottomScreen?.onEvent(event)
+    }
     override fun onInterrupt() {}
 
     override fun onUnbind(intent: Intent?): Boolean {
+        UserActivity.connected = false
         stopBottomScreen()
         com.droiddeck.launcher.core.SteamIntegration.syncShortcutsListing(this)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        UserActivity.connected = false
         stopBottomScreen()
         super.onDestroy()
     }

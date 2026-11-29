@@ -78,6 +78,8 @@ object SessionState {
 
     @Volatile
     var running = false
+    /** This session's sound or microphone is on (a quiet remote session has both off). */
+    @Volatile var audible = false
     @Volatile
     var activityDisplayId = 0
     @Volatile
