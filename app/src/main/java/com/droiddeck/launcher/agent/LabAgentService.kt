@@ -170,7 +170,7 @@ class LabAgentService : Service(), SensorEventListener {
         var shown: String? = null
         val build = BuildConfig.SOURCE_COMMIT.take(7)
         while (running) {
-            val token = RemotePairing.bearer(applicationContext)
+            val token: String? = RemotePairing.bearer(applicationContext)
             val (line, handled) = if (token == null) {
                 getString(R.string.lab_agent_unpaired) to false
             } else {

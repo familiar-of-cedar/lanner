@@ -35,7 +35,7 @@ object RemotePairing {
 
     fun device(context: Context): String? = prefs(context).getString("device", null)
 
-    /** The bearer token, for the lab agent's job loop (the server takes the same token on /lab/*). */
+    /** The bearer token, for the lab agent's job loop (the server takes the same token on the /lab calls). */
     internal fun bearer(context: Context): String? = token(context)
 
     private fun token(context: Context): String? = prefs(context).getString("token", null)?.let { sealed ->
