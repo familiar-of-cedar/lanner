@@ -67,7 +67,7 @@ class HomeButtonService : AccessibilityService() {
 
     override fun onServiceConnected() {
         // Touch-driven events from every app feed the remote-control idle clock (RemoteGate: 2 min without touch or key).
-        serviceInfo = serviceInfo?.apply { eventTypes = eventTypes or UserActivity.EVENTS }
+        serviceInfo = serviceInfo?.apply { eventTypes = eventTypes or UserActivity.EVENTS or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED }
         UserActivity.touched()
         UserActivity.connected = true
         if (bottomScreen == null && BottomScreenGuests.supported()) bottomScreen = BottomScreenWatch(this).also { it.start() }
@@ -80,11 +80,19 @@ class HomeButtonService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         UserActivity.touched()
+        com.droiddeck.launcher.agent.RemoteWindDown.used("key")
         return SystemKeyCapture.onKeyEvent(event)
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        if (event.eventType and UserActivity.EVENTS != 0 && event.packageName != packageName) UserActivity.touched()
+        if (event.eventType and UserActivity.EVENTS != 0 && event.packageName != packageName) {
+            UserActivity.touched()
+            com.droiddeck.launcher.agent.RemoteWindDown.used("touch")
+        }
+        // Another app's window to the front (not ours, not the status bar / notification shade): the person opened it.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.packageName != null &&
+            event.packageName != packageName && event.packageName != "com.android.systemui")
+            com.droiddeck.launcher.agent.RemoteWindDown.used("another app in front (${event.packageName})", window = true)
         bottomScreen?.onEvent(event)
     }
     override fun onInterrupt() {}

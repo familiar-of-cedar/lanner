@@ -252,7 +252,8 @@ class SessionService : Service() {
                     stopFromNotification = true
                     SessionState.closeScreenForStop = true
                     refreshNotification()
-                    Toast.makeText(this, R.string.session_notification_stopping, Toast.LENGTH_SHORT).show()
+                    // A wind-down stop happens while the person uses another app: no toast over it.
+                    if (!SessionState.windingDown) Toast.makeText(this, R.string.session_notification_stopping, Toast.LENGTH_SHORT).show()
                 }
                 if (SessionState.running) {
                     stopSession(0)
@@ -261,6 +262,17 @@ class SessionService : Service() {
                     SessionState.stopRequested = true
                     SessionState.installCancellation?.cancel()
                 }
+                return START_NOT_STICKY
+            }
+            ACTION_WIND_DOWN_BACKGROUND -> {
+                // The person is using the phone (agent/WindDown): background priority until the session stops.
+                Log.i(TAG, "wind-down: background priority (lowest frame cap, no wake/wifi locks, no GPU clock pin, screen to the back)")
+                SessionEvents.record("session.wind_down_background", emptyMap())
+                SessionState.windDownBackground = true
+                SessionState.sendScreenBack = SessionState.screenShown
+                releaseLocks()
+                GpuClockPin.stop(this)
+                updateSuspendPolicy()
                 return START_NOT_STICKY
             }
             ACTION_PIP_BEGIN -> {
@@ -1122,6 +1134,9 @@ class SessionService : Service() {
         val wantsMic = !quiet && SessionPrefs.micEnabled(this) &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         SessionState.audible = gameSound || wantsMic
+        // A new session: whatever an earlier wind-down left behind no longer applies.
+        SessionState.windDownBackground = false
+        if (!com.droiddeck.launcher.agent.RemoteWindDown.active) SessionState.windingDown = false
         guest.add("BL_MIC_ENABLED=" + if (wantsMic) "1" else "0")
         guest.add("AUDIO_DIRECT_MIC=" + if (wantsMic) "1" else "0")
         val audioDir = File(filesDir, "directaudio").apply { mkdirs() }
@@ -1648,6 +1663,8 @@ class SessionService : Service() {
     private fun returnAfterGame(gameId: String, gen: Int, token: Int) {
         if (token != gameExitWatchToken || gen != sessionGen || !SessionState.running ||
             SessionState.stopRequested || SessionState.mode != MODE_STEAM || !SessionPrefs.returnAfterGame(this)) return
+        // Winding down (the person is using the phone): never come back to the front or start the game again.
+        if (SessionState.windingDown) return
         if (SessionPrefs.standbyAfterGame(this) &&
             suspendPolicy in setOf(SessionPrefs.SUSPEND_AUTO, SessionPrefs.SUSPEND_NATIVE)) {
             standbyAfterGame(gameId)
@@ -1888,7 +1905,9 @@ class SessionService : Service() {
         if (hidden && standbyLoadUntil > 0) standbySawHidden = true
         if ((!hidden && standbySawHidden) || standbyLoadUntil <= now) standbyLoadUntil = -1L
         val standbyLoading = standbyLoadUntil > 0 && steamMode && !SessionState.suspended
-        val gameKeepsAwake = standbyLoading || SessionSuspendPolicy.gameKeepsAwake(
+        // Winding down: the game must stay able to run its own quit (save, exit) while hidden.
+        val windDownAwake = SessionState.windingDown && hidden && steamMode && !SessionState.suspended && steamGameRunning()
+        val gameKeepsAwake = standbyLoading || windDownAwake || SessionSuspendPolicy.gameKeepsAwake(
             hidden = hidden, manualHold = manualHold, suspended = SessionState.suspended,
             steamMode = steamMode, hiddenForMs = hiddenForMs, freezeAfterMs = freezeGameAfter,
             gameRunning = ::steamGameRunning,
@@ -2172,6 +2191,7 @@ class SessionService : Service() {
             SessionEvents.record("guest.exited", mapOf("status" to status))
             SessionEvents.transition(SessionPhase.STOPPING, "session.stopping", mapOf("status" to status))
             SessionState.running = false
+            SessionState.windDownBackground = false
             val ended = SessionPaths.take()
             if (ended != null) SessionArtifacts.collectionStarted(ended)
             ended to SessionState.steamClientArch
@@ -2254,7 +2274,8 @@ class SessionService : Service() {
                 }, "session-stop").start()
             }
         }
-        if (prootPid > 1) acquireLocks()
+        // Winding down: no wake lock (the person is using the phone, so the CPU is awake anyway).
+        if (prootPid > 1 && !SessionState.windingDown) acquireLocks()
         if (controller != null) controller.closeAndResume(finishAfterTeardown) else finishAfterTeardown()
     }
 
@@ -2613,6 +2634,7 @@ class SessionService : Service() {
         const val ACTION_SUSPEND_NOW = "com.droiddeck.launcher.SUSPEND_NOW"
         private const val ACTION_PAUSE_NOW = "com.droiddeck.launcher.PAUSE_NOW"
         private const val ACTION_PIP_BEGIN = "com.droiddeck.launcher.PIP_BEGIN"
+        private const val ACTION_WIND_DOWN_BACKGROUND = "com.droiddeck.launcher.WIND_DOWN_BACKGROUND"
         const val ACTION_LAUNCH_GAME = "com.droiddeck.launcher.LAUNCH_STEAM_GAME"
         const val ACTION_AGENT_START = "com.droiddeck.launcher.AGENT_START"
         /** A signed remote command wants the running session's screen on, over the lock screen (see AgentRemote.wake). */
@@ -2687,6 +2709,11 @@ class SessionService : Service() {
             if (gameId != null) intent.putExtra(EXTRA_GAME_ID, gameId)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
             else context.startService(intent)
+        }
+
+        /** Wind-down step 3 ([com.droiddeck.launcher.agent.WindDown]): drop the running session to background priority. */
+        fun windDownBackground(context: Context) {
+            runCatching { context.startService(Intent(context, SessionService::class.java).setAction(ACTION_WIND_DOWN_BACKGROUND)) }
         }
 
         fun stop(context: Context) {

@@ -117,18 +117,61 @@ class LabAgentTest {
     }
 
     @Test
-    fun pickUpAbortsWithinOneSecond() {
+    fun pickUpLetsTheBenchFinishThenReportsWoundDown() {
         val api = FakeApi("""{"id":"j2","kind":"noop","params":{"seconds":60}}""")
         val probe = FakeProbe()
-        var wokeAt = -1L
-        probe.onTick = { t -> if (t >= 10_000L && wokeAt < 0) { wokeAt = t; probe.interrupt = "user" } }
+        probe.onTick = { t -> if (t >= 10_000L && probe.interrupt == null) probe.interrupt = "unlock" }
         val (line, _) = run(api, probe)
-        assertEquals("job j2 (noop) aborted: user", line)
+        assertTrue(line, line.startsWith("job j2 (noop) ok (wound down after unlock"))
         val d = api.done["j2"]!!
-        assertEquals("aborted", d.getString("status"))
-        assertEquals("user", d.getJSONObject("summary").getString("reason"))
-        assertTrue("stopped ${probe.now - wokeAt} ms after the wake", probe.now - wokeAt <= 1_000L)
-        assertEquals("aborted", api.states.last().getString("state"))
+        assertEquals("ok", d.getString("status"))
+        assertEquals(60_000L, probe.now) // the bench ran to its end
+        val wd = d.getJSONObject("summary").getJSONObject("wind_down")
+        assertEquals("unlock", wd.getString("why"))
+        assertFalse(wd.getBoolean("step_cut"))
+        assertTrue(api.states.any { it.optString("state") == "winding-down" })
+        assertEquals("wound-down", api.states.last().getString("state"))
+    }
+
+    @Test
+    fun longBenchIsCutAtTheWindDownCap() {
+        val api = FakeApi("""{"id":"j6","kind":"noop","params":{"seconds":600}}""")
+        val probe = FakeProbe()
+        probe.onTick = { t -> if (t >= 10_000L && probe.interrupt == null) probe.interrupt = "moved" }
+        val (line, _) = run(api, probe)
+        assertTrue(line, line.startsWith("job j6 (noop) aborted: user: wind-down cap"))
+        assertTrue("cut ${probe.now - 10_000L} ms after the use", probe.now - 10_000L in WindDown.STEP_CAP_MS..WindDown.STEP_CAP_MS + 1_000L)
+        assertTrue(api.done["j6"]!!.getJSONObject("summary").getJSONObject("wind_down").getBoolean("step_cut"))
+    }
+
+    @Test
+    fun lowBatteryOrNotificationStopEndsAJobAtOnce() {
+        for (low in listOf(true, false)) {
+            val api = FakeApi("""{"id":"j7","kind":"noop","params":{"seconds":600}}""")
+            var pressed = false
+            val probe = FakeProbe()
+            probe.onTick = { t ->
+                if (t >= 10_000L && probe.interrupt == null) probe.interrupt = "unlock"
+                if (t >= 20_000L) { if (low) probe.battery = 14 else pressed = true }
+            }
+            val wrapped = object : LabAgent.Probe by probe { override fun stopPressed() = pressed }
+            val (line, _) = LabAgent.turn(api, wrapped, 19, "test", { ms -> probe.now += ms })
+            assertTrue(line, line.contains("aborted: hard stop"))
+            assertTrue("stopped ${probe.now - 20_000L} ms after", probe.now - 20_000L <= 1_000L)
+        }
+    }
+
+    @Test
+    fun usedDuringTheLongPollMeansNoStart() {
+        val api = FakeApi("""{"id":"j8","kind":"noop","params":{"seconds":5}}""")
+        val probe = FakeProbe()
+        val woke = object : LabAgent.Probe by probe {
+            var calls = 0
+            override fun notDown(): String? = if (calls++ == 0) null else "screen on"
+        }
+        val (line, _) = LabAgent.turn(api, woke, 19, "test", { ms -> probe.now += ms })
+        assertTrue(line, line.contains("aborted: user: screen on before the start"))
+        assertEquals(0L, probe.now)
     }
 
     @Test

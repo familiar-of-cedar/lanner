@@ -9,9 +9,12 @@ import java.security.MessageDigest
  * and run it in the app. The bearer token is the one "Pair with Claude" made ([RemotePairing]); the server maps it to the
  * device.
  *
- * Any wake, unlock, unplug or motion stops the running job within [CHECK_MS] (the runner checks [Job.stop] that often),
- * the runner restores what it changed, and the job is reported `aborted` with `summary.reason = "user"`, so the server
- * puts it back in the queue. Heat stops it the same way with reason "hot".
+ * Any wake, unlock, unplug or motion starts a wind-down ([WindDown], Cedar 11-29: "no need to immediately stop. Just
+ * wind down slowly"): the running job (one bench arm) may finish, for at most [WindDown.STEP_CAP_MS]; heartbeats say
+ * `winding-down`; no new job is taken. A job that finishes reports `ok` with `summary.wind_down` timings; one cut at the
+ * cap is `aborted` with reason "user: ..." (the server requeues it). The runner restores what it changed either way.
+ * At once only: heat (reason "hot"), battery below [WindDown.HARD_BATTERY] % or Stop on the remote-control notification
+ * (reason "hard stop: ...").
  *
  * Job kinds: [RUNNERS] run here. CPU/engine/Direct/A-A bench kinds ([LATER]) are allowed on this phone but have no
  * in-app runner yet, so they fail with a reason instead of running half-built. Anything else (GPU benches: px10 has a
@@ -40,6 +43,8 @@ object LabAgent {
         fun nowMs(): Long
         /** Set by the service's receivers the moment the screen turns on, the phone unplugs or moves. */
         fun interrupted(): String? = null
+        /** Stop tapped on the remote-control notification ([RemoteWindDown.stopPressed]). */
+        fun stopPressed(): Boolean = false
     }
 
     class Stop(val status: String, val reason: String) : RuntimeException(reason)
@@ -50,16 +55,38 @@ object LabAgent {
         val id: String = json.optString("id")
         val params: JSONObject = json.optJSONObject("params") ?: JSONObject()
         private var lastBeat = Long.MIN_VALUE
+        /** Started when the person uses the phone mid-job; the job may finish within [WindDown.STEP_CAP_MS]. */
+        val wind = WindDown.Machine()
 
         fun stop() {
-            (probe.interrupted() ?: probe.notDown())?.let { throw Stop("aborted", "user") }
-            LabGuard.stopReason(probe.tempC(), probe.thermalStatus())?.let { throw Stop("aborted", "hot: $it") }
             val now = probe.nowMs()
+            LabGuard.stopReason(probe.tempC(), probe.thermalStatus())?.let { throw Stop("aborted", "hot: $it") }
+            if (!wind.active && wind.phase == WindDown.Phase.IDLE) (probe.interrupted() ?: probe.notDown())?.let {
+                wind.begin(now, it)
+                lastBeat = Long.MIN_VALUE // say "winding-down" at once
+            }
+            when (wind.tick(WindDown.Inputs(now, stepBusy = true, battery = probe.battery(), sessionRunning = false,
+                gameRunning = false, stopPressed = probe.stopPressed()))) {
+                WindDown.Action.HARD_STOP -> throw Stop("aborted", "hard stop: ${wind.hard}")
+                WindDown.Action.NONE -> Unit
+                else -> throw Stop("aborted", "user: wind-down cap (${WindDown.STEP_CAP_MS / 60_000} min) reached, bench cut")
+            }
+            if (wind.phase == WindDown.Phase.IDLE) WindDown.hardStopReason(probe.battery(), probe.stopPressed())
+                ?.let { throw Stop("aborted", "hard stop: $it") }
             if (lastBeat == Long.MIN_VALUE || now - lastBeat >= HEARTBEAT_MS) {
                 lastBeat = now
-                val body = stateBody("running", probe, build).put("job", id)
+                val body = stateBody(if (wind.active) "winding-down" else "running", probe, build).put("job", id)
+                if (wind.active) body.put("wind_down", wind.why)
                 background { api.state(body) } // off the runner's thread, so a slow request never delays an abort
             }
+        }
+
+        /** After the runner returned: closes a wind-down that was running and gives its timings, or null. */
+        fun windDownDone(): JSONObject? {
+            if (wind.phase == WindDown.Phase.IDLE) return null
+            wind.tick(WindDown.Inputs(probe.nowMs(), stepBusy = false, battery = -1, sessionRunning = false, gameRunning = false))
+            wind.tick(WindDown.Inputs(probe.nowMs(), stepBusy = false, battery = -1, sessionRunning = false, gameRunning = false))
+            return JSONObject(wind.timings()).put("line", wind.line())
         }
 
         fun upload(relpath: String, bytes: ByteArray): Boolean = api.artifact(id, relpath, bytes) == 204
@@ -138,18 +165,30 @@ object LabAgent {
             return "job $id ($kind) failed: $reason" to true
         }
         val job = Job(json, api, probe, build, background)
+        // The long poll took up to 50 s: someone using the phone by now means the job isn't started at all.
+        (probe.interrupted() ?: probe.notDown())?.let {
+            api.done(id, JSONObject().put("status", "aborted").put("summary", JSONObject().put("reason", "user: $it before the start")))
+            api.state(stateBody("aborted", probe, build).put("job", id))
+            return "job $id ($kind) aborted: user: $it before the start" to true
+        }
         val (status, summary) = try {
-            job.stop() // the long poll took up to 50 s: still down?
+            job.stop()
             "ok" to runners.getValue(kind).run(job, sleeper)
         } catch (s: Stop) {
             s.status to JSONObject().put("reason", s.reason)
         } catch (e: Exception) {
             "failed" to JSONObject().put("reason", "${e.javaClass.simpleName}: ${e.message}")
         }
+        val wound = if (job.wind.phase == WindDown.Phase.IDLE) null
+            else if (job.wind.active) job.windDownDone() else JSONObject(job.wind.timings()).put("line", job.wind.line())
+        wound?.let { summary.put("wind_down", it) }
         api.done(id, JSONObject().put("status", status).put("summary", summary))
-        if (status == "aborted") api.state(stateBody("aborted", probe, build).put("job", id))
+        when {
+            wound != null -> api.state(stateBody("wound-down", probe, build).put("job", id).put("wind_down", wound))
+            status == "aborted" -> api.state(stateBody("aborted", probe, build).put("job", id))
+        }
         val why = summary.optString("reason").takeIf { status != "ok" && it.isNotEmpty() }?.let { ": $it" } ?: ""
-        return "job $id ($kind) $status$why" to true
+        return "job $id ($kind) $status$why" + (wound?.let { " (${it.optString("line")})" } ?: "") to true
     }
 
     internal fun cpuBench(job: Job, durationMs: Long): JSONObject {

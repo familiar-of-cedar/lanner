@@ -79,7 +79,7 @@ class GamePacingComponent(private val logs: List<File>, private val paceFile: Fi
                 }
                 if (plan != null) {
                     val idleMs = SystemClock.elapsedRealtime() - maxOf(SessionState.lastInputMs, gameStartMs)
-                    val fps = GamePacing.paceFps(GamePacing.cap, idleMs)
+                    val fps = if (SessionState.windDownBackground) GamePacing.BACKGROUND_FPS else GamePacing.paceFps(GamePacing.cap, idleMs)
                     val file = paceFile
                     if (fps != paced && file != null) {
                         runCatching { GamePacing.writePace(file, fps) }

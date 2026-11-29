@@ -2080,6 +2080,19 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
             override fun run() {
                 if (!watching) return
                 if (::pip.isInitialized) pip.refresh()
+                if (SessionState.takeScreenBack()) {
+                    // Wind-down: the person opened something else; go behind it and stop showing over the lock screen.
+                    Log.i(TAG, "wind-down: session screen to the back")
+                    if (android.os.Build.VERSION.SDK_INT >= 27) {
+                        setShowWhenLocked(false)
+                        setTurnScreenOn(false)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+                    }
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    moveTaskToBack(true)
+                }
                 if (SessionState.takeScreenClose()) {
                     // Stop tapped on the notification: close now, as the drawer's Stop does.
                     Log.i(TAG, "closing the session screen: stop from the notification")
