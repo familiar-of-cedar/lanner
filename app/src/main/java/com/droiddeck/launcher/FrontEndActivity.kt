@@ -636,6 +636,11 @@ class FrontEndActivity : ComponentActivity() {
     }
 
     private fun readGameIntent(request: Intent) {
+        com.droiddeck.launcher.settings.SettingsLink.idOf(request.data)?.let { id ->
+            com.droiddeck.launcher.ui.SetupTabs.focusSetting = id
+            navRequest = "setup:settings"
+            return
+        }
         request.getStringExtra(EXTRA_NAV)?.let { navRequest = it; request.removeExtra(EXTRA_NAV) }
         shortcutPicker = request.action == Intent.ACTION_CREATE_SHORTCUT
         if (shortcutPicker) {
@@ -829,6 +834,10 @@ class FrontEndActivity : ComponentActivity() {
         pendingSessionLogExport = savedInstanceState?.getString(KEY_PENDING_SESSION_LOG_EXPORT)?.let(::File)
         if (savedInstanceState == null) readIntegrationIntent(intent)
         readGameIntent(intent)
+        // A remote settings.set of something this screen caches rebuilds the screen so it shows the new value.
+        com.droiddeck.launcher.settings.RemoteSettings.onChanged = { changed ->
+            if (changed.rebuildsUi) runOnUiThread { if (!isFinishing && !isDestroyed) recreate() }
+        }
         gameSyncFolder = GameFileSync.folder(this)
         displayManager = getSystemService(DISPLAY_SERVICE) as DisplayManager
         refreshPhantomStatus()
@@ -1558,6 +1567,7 @@ class FrontEndActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        com.droiddeck.launcher.settings.RemoteSettings.onChanged = null
         gameLaunchRequest.incrementAndGet()
         cancelCompatLaunch()
         super.onDestroy()

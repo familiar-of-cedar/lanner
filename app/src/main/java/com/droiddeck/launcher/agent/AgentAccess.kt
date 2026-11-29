@@ -9,6 +9,9 @@ object AgentAccess {
 
     const val PROTECTED_PREFS = PREFS
 
+    /** Never writable through the bridge's prefs command: the debugging switch and Cedar's remote-control kill switch and pairing. */
+    val PROTECTED_FILES = setOf(PREFS, "agent_remote", "agent_remote_pair")
+
     fun commandsAllowed(context: Context): Boolean =
         prefs(context).getBoolean(KEY_COMMANDS, false)
 

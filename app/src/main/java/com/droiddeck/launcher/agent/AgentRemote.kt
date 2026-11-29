@@ -148,6 +148,10 @@ object AgentRemote {
 
     /** Notification text updater, set by the running service. */
     @Volatile internal var announce: ((String) -> Unit)? = null
+    @Volatile internal var noticeRefresh: (() -> Unit)? = null
+
+    /** Redraws the notification, e.g. after Debugging tools changed, so its standing line is current. */
+    fun refreshNotice(context: Context) { noticeRefresh?.invoke() }
 
     /** The command inside a signed file, or why it was refused. */
     internal fun unseal(file: JSONObject, id: String, nowMs: Long, key: String = PUBLIC_KEY): Pair<JSONObject?, String?> {
@@ -256,7 +260,7 @@ object AgentRemote {
         val method = command.optString("method")
         val request = command.optJSONObject("request") ?: JSONObject()
         // The person started using the phone during a remote job: only state, screenshot and stop until it has wound down.
-        if (RemoteWindDown.active && !RemoteWindDown.allows(method))
+        if (RemoteWindDown.active && !RemoteWindDown.allows(method) && !method.startsWith("settings."))
             return err("WINDING_DOWN", "$method not now: the phone is in use, winding down (only ${WindDown.ALLOWED.joinToString("/")})")
         val windingStop = RemoteWindDown.active && method == "stop"
         var pipStart = false
@@ -307,6 +311,7 @@ object AgentRemote {
                 "screenshot" -> if (request.optString("what") == "ui" || RemoteWindDown.active) uiShot(id, upload)
                     else screenshot(context, id, upload).let { if (it.optBoolean("ok") || request.optString("what") == "session") it else uiShot(id, upload) }
                 "layout" -> layout(context, request)
+                "settings.list", "settings.get", "settings.set" -> com.droiddeck.launcher.settings.RemoteSettings.handle(context, method, request)
                 else -> bridge(context, method, command, request)
             }
         } catch (e: Exception) {
@@ -491,6 +496,7 @@ class AgentRemoteService : Service() {
     private var worker: Thread? = null
     private var serverWorker: Thread? = null
     private var windWorker: Thread? = null
+    private var lastText: String? = null
     /** Screen on / unlock count as use for [RemoteGate]'s idle clock (the accessibility service doesn't see the power key). */
     private var screenReceiver: android.content.BroadcastReceiver? = null
 
@@ -507,7 +513,13 @@ class AgentRemoteService : Service() {
         fun note(text: String?) = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_session)
             .setContentTitle(getString(R.string.remote_notification))
-            .apply { if (text != null) setContentText(text) }
+            .apply {
+                // Debugging tools (a guest shell) stay announced for as long as they are on.
+                val line = listOfNotNull(
+                    if (AgentAccess.commandsEnabled(this@AgentRemoteService)) getString(R.string.remote_notification_debugging) else null, text,
+                ).joinToString(" · ")
+                if (line.isNotEmpty()) setContentText(line)
+            }
             // Stop: everything remote (a remote session, a lab job, a wind-down) stops at once.
             .addAction(Notification.Action.Builder(null, getString(R.string.remote_notification_stop), stop).build())
             .setContentIntent(open).setOngoing(true).build()
@@ -516,8 +528,9 @@ class AgentRemoteService : Service() {
             RemoteWindDown.pressStop()
             if (running) return START_STICKY
         }
-        startForeground(NOTIFICATION, note(null))
-        AgentRemote.announce = { text -> runCatching { manager?.notify(NOTIFICATION, note(text)) } }
+        startForeground(NOTIFICATION, note(lastText))
+        AgentRemote.announce = { text -> lastText = text; runCatching { manager?.notify(NOTIFICATION, note(text)) } }
+        AgentRemote.noticeRefresh = { runCatching { manager?.notify(NOTIFICATION, note(lastText)) } }
         if (!AgentRemote.enabled(this) || !AgentRemote.reachable(this)) { stopSelf(); return START_NOT_STICKY }
         running = true
         if (screenReceiver == null) screenReceiver = object : android.content.BroadcastReceiver() {
@@ -549,6 +562,7 @@ class AgentRemoteService : Service() {
         screenReceiver?.let { runCatching { unregisterReceiver(it) } }
         screenReceiver = null
         AgentRemote.announce = null
+        AgentRemote.noticeRefresh = null
         worker?.interrupt()
         serverWorker?.interrupt()
         windWorker?.interrupt()
