@@ -1275,11 +1275,6 @@ bool SpineSkeleton::set_attachment(const String &p_slot, const String &p_attachm
 
 void SpineSkeleton::update_world_transform(int p_physics) {
 	SKEL_OR();
-	if (p_physics == 1) {
-		sk->reset_physics();
-	} else if (p_physics == 0 || p_physics == 3) {
-		sk->physics_time = 0; // hold the simulation where it is
-	}
 	sk->physics_pass = (p_physics >= 0 && p_physics <= 3) ? p_physics : 2;
 	sk->update_world_transform();
 	sk->physics_pass = 2;
@@ -1292,13 +1287,7 @@ void SpineSkeleton::update(float p_delta) {
 
 void SpineSkeleton::physics_translate(float p_x, float p_y) {
 	SKEL_OR();
-	// Moves the simulated points with the skeleton, so a teleport does not swing anything.
-	for (auto &p : sk->physics) {
-		p.origin_x += p_x;
-		p.origin_y += p_y;
-		p.tip_x += p_x;
-		p.tip_y += p_y;
-	}
+	sk->physics_translate(p_x, p_y);
 }
 
 Color SpineSkeleton::get_color() const {
@@ -1332,7 +1321,14 @@ Rect2 SpineSkeleton::get_bounds() const {
 	SKEL_OR(r);
 	bool first = true;
 	std::vector<float> world;
+	// What the game's runtime counts: drawn region and mesh attachments of active bones. Path, point, bounding box
+	// and clipping attachments are not geometry for bounds.
 	for (size_t i = 0; i < sk->slots.size(); i++) {
+		const skel::Slot &slot = sk->slots[i];
+		const skel::Attachment *att = slot.drawn();
+		if (!att || (att->type != skel::AttachmentType::Region && att->type != skel::AttachmentType::Mesh) || !sk->bones[slot.data->bone].active) {
+			continue;
+		}
 		int n = sk->world_vertices(int(i), world);
 		for (int v = 0; v < n; v++) {
 			Vector2 p = to_canvas(world[v * 2], world[v * 2 + 1]);
@@ -1433,22 +1429,6 @@ void SpineSprite::_rebuild() {
 		skeleton->set_skin(to_std(preview_skin));
 	}
 	skeleton->update_world_transform();
-	// The setup-pose transform above must not start the physics simulation: the game's own engine starts it
-	// from the first animated update, so springs begin at rest on the animated pose (frame-diff harness, Fool
-	// idle). DROIDDECK_NATIVE_SPINE_PHYSICS_START=0 keeps the old start from the setup pose.
-	// Physics model 2 (skel.cpp) starts from the setup pose like the game (Fool ancestor probe: the ears hold
-	// back half the head's first animated turn), so the reset is only the model 1 default.
-	static const bool start_on_update = [] {
-		const char *v = getenv("DROIDDECK_NATIVE_SPINE_PHYSICS_START");
-		if (v) {
-			return v[0] != '0';
-		}
-		const char *m = getenv("DROIDDECK_NATIVE_SPINE_PHYSICS_MODEL");
-		return m && m[0] == '1';
-	}();
-	if (start_on_update) {
-		skeleton->reset_physics();
-	}
 	queue_redraw();
 }
 

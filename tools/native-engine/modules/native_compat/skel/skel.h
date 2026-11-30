@@ -253,6 +253,8 @@ struct Bone {
 	const BoneData *data = nullptr;
 	float x = 0, y = 0, rotation = 0, scale_x = 1, scale_y = 1, shear_x = 0, shear_y = 0;
 	Inherit inherit = Inherit::Normal;
+	// Applied values: what this frame's world matrix was built from (the pose above, then changed by constraints).
+	float ax = 0, ay = 0, arotation = 0, ascale_x = 1, ascale_y = 1, ashear_x = 0, ashear_y = 0;
 	float a = 1, b = 0, c = 0, d = 1, world_x = 0, world_y = 0; // world transform
 	bool active = true;
 
@@ -283,32 +285,34 @@ struct IkConstraint {
 	const IkData *data = nullptr;
 	float mix = 1, softness = 0;
 	bool bend_positive = true, compress = false, stretch = false;
+	bool active = false;
 };
 
 struct TransformConstraint {
 	const TransformData *data = nullptr;
+	bool active = false;
 	float mix_rotate = 0, mix_x = 0, mix_y = 0, mix_scale_x = 0, mix_scale_y = 0, mix_shear_y = 0;
 };
 
 struct PathConstraint {
 	const PathData *data = nullptr;
+	bool active = false;
 	float position = 0, spacing = 0, mix_rotate = 1, mix_x = 1, mix_y = 1;
 };
 
-// A spring simulation per physics constraint. The bone's tip and origin are each followed by a point
-// that lags behind movement (inertia) and is pulled back by a damped spring; the lag becomes rotation,
-// scale, shear and translation offsets. State persists across frames; Skeleton::update feeds time.
+// Spring physics on one bone (the game's Spine 4.2 model): the bone's world position and direction are followed by
+// offsets that lag behind movement (inertia, capped by limit) and are pulled back by a damped spring stepped at a
+// fixed rate from the skeleton clock; the offsets become translation, rotation, shear and scale of the bone.
 struct PhysicsConstraint {
 	const PhysicsData *data = nullptr;
+	bool active = false;
 	float inertia = 1, strength = 100, damping = 1, mass_inverse = 1, wind = 0, gravity = 0, mix = 1;
-	bool started = false;
-	float remaining = 0;
-	float origin_x = 0, origin_y = 0; // bone origin at the last step
-	float tip_x = 0, tip_y = 0, tip_vx = 0, tip_vy = 0; // simulated tip (world)
-	float off_x = 0, off_y = 0, off_vx = 0, off_vy = 0; // simulated origin offset (world)
-	// Model 2 (see physics_model() in skel.cpp): angle and stretch offsets, and the pose they lag behind.
-	float last_time = 0, last_angle = 0, rot = 0, rot_v = 0, stretch = 0, stretch_v = 0;
-	void reset() { started = false; }
+	bool reset_pending = true;
+	float remaining = 0, last_time = 0;
+	float ux = 0, uy = 0, cx = 0, cy = 0, tx = 0, ty = 0;
+	float x_offset = 0, x_velocity = 0, y_offset = 0, y_velocity = 0;
+	float rotate_offset = 0, rotate_velocity = 0, scale_offset = 0, scale_velocity = 0;
+	void reset(float skeleton_time);
 };
 
 struct Skeleton {
@@ -322,9 +326,7 @@ struct Skeleton {
 	std::vector<PathConstraint> paths;
 	std::vector<PhysicsConstraint> physics;
 	enum ConstraintKind { IK, TRANSFORM, PATH, PHYSICS };
-	std::vector<std::pair<int, int>> constraint_order; // (ConstraintKind, index), by data order
-	float physics_time = 0; // seconds not yet simulated; Skeleton::update adds to it
-	float time = 0; // skeleton clock in seconds (float, as the game keeps it); physics model 2 steps from it
+	float time = 0; // skeleton clock in seconds (float, as the game keeps it); physics steps from it
 	int physics_pass = 2; // 0 none, 1 reset, 2 update, 3 pose (the game's physics argument)
 	const Skin *skin = nullptr;
 	Color color;
@@ -338,31 +340,39 @@ struct Skeleton {
 	const Attachment *attachment(int slot, const std::string &key) const;
 	bool set_attachment(const std::string &slot, const std::string &key);
 	void update_world_transform();
-	// Advances physics by dt seconds at the next update_world_transform.
-	void update(float dt) {
-		physics_time += dt;
-		time += dt;
-	}
+	// Advances the skeleton clock (physics steps from it at the next update_world_transform).
+	void update(float dt) { time += dt; }
 	void reset_physics();
+	// Moves the physics reference points with the skeleton, so a teleport does not swing anything.
+	void physics_translate(float dx, float dy);
 
 	// World-space vertices for a slot's current attachment (x,y pairs). Returns vertex count.
 	int world_vertices(int slot, std::vector<float> &out) const;
 
 private:
-	void update_bone(Bone &bone);
+	struct UpdateItem {
+		int kind; // 0 bone, 1 + ConstraintKind otherwise
+		int index;
+	};
+	std::vector<UpdateItem> cache_; // bones and constraints in update order (see rebuild_cache)
+	std::vector<std::vector<int>> children_;
+	std::vector<uint8_t> sorted_;
+	std::vector<float> spaces_, lengths_, path_full_, path_world_, path_out_, path_curves_; // path constraint scratch
+
+	void rebuild_cache();
+	void sort_bone(int index);
+	void sort_reset(int bone);
+	void sort_path_attachment(const Attachment *a, int slot_bone);
+	bool skin_lists(int kind, int index) const;
+	void world_from(Bone &bone, float x, float y, float rotation, float scale_x, float scale_y, float shear_x, float shear_y);
+	void update_applied(Bone &bone);
+	void ik_one(Bone &bone, float target_x, float target_y, bool compress, bool stretch, bool uniform, float alpha);
+	void ik_two(Bone &parent, Bone &child, float target_x, float target_y, int bend, bool stretch, bool uniform, float softness, float alpha);
 	void apply_ik(IkConstraint &ik);
 	void apply_transform(TransformConstraint &t);
 	void apply_path(PathConstraint &p);
-	void apply_physics(PhysicsConstraint &p, float dt);
-	void apply_physics2(PhysicsConstraint &p);
-	void set_world(Bone &bone, float a, float b, float c, float d, float wx, float wy);
-	void update_after(const std::vector<int> &constrained);
-	// Whether a constraint applies: always, unless it is skin-required and the current skin does not list it.
-	bool constraint_on(int kind, int index) const;
-	std::vector<Bone> pose_; // local values before constraints, restored after the world transform
-	std::vector<float> path_world_, path_points_, path_lengths_; // path constraint scratch
-	bool path_dumped_ = false;
-	void dump_path_once(const PathData &d, const Attachment &att, int n);
+	void path_positions(const Attachment &path, const PathData &d, const PathConstraint &pc, int spaces_count, bool tangents);
+	void apply_physics(PhysicsConstraint &p);
 };
 
 enum class MixBlend {
