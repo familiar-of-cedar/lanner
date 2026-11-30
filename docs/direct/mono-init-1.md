@@ -76,6 +76,8 @@ prewarm).
 | off (`DROIDDECK_DIRECT_PREINIT=0`) | ok | **throws the phone's exception** (`BlitzRunModel`, `ENCHANTMENT.SHARP`) | throws (`CHARACTER.IRONCLAD`: the database is half filled) |
 | on | ok | **ok** | ok |
 
+The run with the pre-init on was repeated on D1's Mono preview.7 desktop kit: the same three `ok`.
+
 What this covers: the real engine and its native functions, the real game assembly, the call chain of the phone's stack
 from `OneTimeInitialization.ExecuteEssential` down, Mono's JIT. What it does not cover: `GameStartup`'s steps between
 the two (dev console, save migrations, cloud sync, pools: the phone got past those, lab log) and everything after

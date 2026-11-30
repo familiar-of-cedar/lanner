@@ -79,7 +79,8 @@ jobs:
           tar -cf "$A/kit.tar" -C "$DIRECT_WORK/out/kit-android-arm64-mono" .
           cp "$DIRECT_WORK/out/kit-android-arm64-mono/kit.json" "$A/kit.json"
           # our pre-init assembly (tools/direct/mono-init/preinit, docs/direct/mono-init-1.md) travels in the kit
-          tar -tf "$A/kit.tar" | grep -q 'Lanner.Direct.PreInit.dll'
+          tar -tf "$A/kit.tar" > "$RUNNER_TEMP/kit.list"   # not piped: grep -q leaving early fails tar under pipefail
+          grep -q 'Lanner.Direct.PreInit.dll' "$RUNNER_TEMP/kit.list"
           grep -q '"preinit": "Lanner.Direct.PreInit.dll"' "$A/kit.json"
           echo "$GITHUB_SHA" > "$A/VERSION"
           ( cd "$A" && sha256sum libgodot_android.so godot-lib.template_release.aar kit.tar kit.json VERSION > SHA256SUMS && cat SHA256SUMS && ls -la )

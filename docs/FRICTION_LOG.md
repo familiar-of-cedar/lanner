@@ -159,4 +159,7 @@ Confusion, tool friction and places where the work fought the architecture, as t
   Not fixed here (CI only builds the CoreCLR desktop kit).
 - **zsh**: `rm -f x-*.txt` aborts the whole command line when nothing matches; `grep` over the lab's logcat for one
   string returned megabytes (three copies of the same log); `$?` after a pipe is the last command's.
-
+- **My own CI assertion failed the engine job once** (run 46403077610, second attempt): `tar -tf kit.tar | grep -q NAME`
+  under `set -o pipefail`: grep leaves at the first match, tar dies on the closed pipe ("tar: stdout: write error", exit
+  2). The neighbouring `! tar -tf ... | grep -i steam` never hits it because it never matches. List to a file first.
+  The first attempt of the same run had failed earlier on a Maven Central 429 in the aar step (re-run with `--failed`).
