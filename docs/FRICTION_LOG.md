@@ -163,3 +163,20 @@ Confusion, tool friction and places where the work fought the architecture, as t
   under `set -o pipefail`: grep leaves at the first match, tar dies on the closed pipe ("tar: stdout: write error", exit
   2). The neighbouring `! tar -tf ... | grep -i steam` never hits it because it never matches. List to a file first.
   The first attempt of the same run had failed earlier on a Maven Central 429 in the aar step (re-run with `--failed`).
+
+## Save-time squad (direct/save-time: Direct's local file time, issue #14)
+
+- **The bug was in stock Godot, not in Direct's patches**: `FileAccessUnix::_get_modified_time` returns max(mtime, ctime) under
+  `ANDROID_ENABLED` (GH-101007 workaround). Found by cloning the 4.5.1 tag (`--depth 1`, 30 s) and grepping `modified_time`; the
+  earlier squads had only the Direct patch set and the logs, so the "where does the engine get that time" question looked
+  open for a whole lab. Lesson: when a stock engine behaves differently on a platform, read the stock source for `#ifdef <PLATFORM>_ENABLED` first.
+- **No .NET tools on this box**: `dotnet`, `monodis`, `ilspycmd` are all absent. dnfile + dncil in a venv (`pip install dnfile dncil`) read the game's IL
+  well enough for call-level answers. Gotchas: `dnPE.net.user_strings.get(rid)` (not `get_us`); `TypeDef.MethodList` can be empty so
+  method-to-type needs a forward fill; the "il" copy under output/direct/aot had no "Cloud vs local" strings, the one under
+  output/direct/engine/proof/dotnet-coreclr did (different build of the game); string interpolation shows up as `DefaultInterpolatedStringHandler.AppendLiteral` pieces, so grep for a fragment, not the full log line.
+- **`pip download` in the wrong directory** dropped two .whl files into a sibling worktree (removed at once). Use `python3 -m venv` in the scratchpad first.
+- **Gradle in a fresh worktree** needs `git submodule update --init external/MaliBridge`, `ANDROID_HOME=~/Android/Sdk`, `JAVA_HOME=…java-17…` and `GITHUB_ACTIONS=false`;
+  the `src/direct` activity only compiles with the engine aar, so its code can only be checked by the CI "host" job.
+- **A test fake that only overrides `stat` is not enough** for a directory walker: the guard lists the real folder and asks the fake for numbers, so test files must exist on disk too.
+- **The restore recipe re-creates the bug's precondition**: `cp -a` / tar restores keep mtime and set ctime to now, which is exactly the state that made stock Android
+  report "changed". With the fix it no longer matters; without it every lab restore followed by a Direct start rewrites the save mirror.

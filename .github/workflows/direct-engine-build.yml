@@ -36,6 +36,19 @@ env:
   GODOT_URL: https://github.com/godotengine/godot-builds/releases/download/4.5.1-stable
 
 jobs:
+  save-time:
+    # Issue #14 / docs/direct/save-time-1.md: Godot's Android file-time code (max of mtime and ctime) made the game copy every cloud
+    # save over the local one. Compiles that one function from stock and from the patched source and runs both on files with
+    # an old mtime and a fresh ctime. Needs only g++ and the one source file from GitHub; minutes, not hours.
+    name: Save-file time regression (stock Android code vs android_direct_mtime.py)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/direct/engine/tests/test_save_time.py
+
   android:
     name: Android arm64 engine, aar and kit
     runs-on: ubuntu-24.04
@@ -66,6 +79,8 @@ jobs:
           restore-keys: direct-scons-android-arm64-
       - name: Engine library (libgodot_android.so)
         run: tools/direct/engine/build.sh android-arm64
+      - name: The save-time patch is in the tree the library was built from
+        run: grep -q 'android_direct_mtime.py' "$DIRECT_WORK/godot/drivers/unix/file_access_unix.cpp"
       - name: Godot's Java half (aar)
         run: tools/direct/engine/build.sh aar
       - name: .NET kit (Mono for android-arm64, stock GodotSharp)
