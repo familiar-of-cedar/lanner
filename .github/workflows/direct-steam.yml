@@ -1,0 +1,94 @@
+name: Direct Steam shim and proxy
+
+# tools/direct/steam: generates the bionic libsteam_api.so shim and the container-side proxy from steam_api.json,
+# builds them for glibc x86_64, bionic arm64 (NDK) and glibc arm64, and runs the round-trip suite against the test
+# double of Valve's library on both glibc architectures. Then, against VALVE'S REAL library (linux-x64 and
+# linux-arm64 from the public Steamworks.NET NuGet package, pinned by sha256; on arm64 also with the native
+# engine's steam bridge in front, the way the phone runs it today), with no Steam client on the runner: the proxy
+# must load it, and init through the shim must fail exactly as Valve's library does. No game file, no SDK file and
+# no Valve binary is committed; the SDK headers are fetched by tools/direct/steam/fetch-sdk.sh.
+# Kept apart from Build APK on purpose.
+
+on:
+  push:
+    branches: ['direct/**']
+    paths: ['tools/direct/steam/**', 'tools/native-engine/steam-bridge/**', '.github/workflows/direct-steam.yml']
+  pull_request:
+    paths: ['tools/direct/steam/**', '.github/workflows/direct-steam.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NUPKG_URL: https://api.nuget.org/v3-flatcontainer/steamworks.net.anycpu/2026.165.3/steamworks.net.anycpu.2026.165.3.nupkg
+  NUPKG_SHA256: 254b06a1d88ee7fe3a47ca107c3ca3fb13b0d81a0cde4b4efd872467d682f2db
+  LIB_X64_SHA256: eb2dd015b84177cf4f4326fe578aab375fd8931bbbd719c7492420d9777007fe
+  LIB_ARM64_SHA256: 6010ff5049f0154a270092cb93729f1fc691d28e3b8a6f5fc6f8fcccfbd1e508
+
+jobs:
+  steam:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            targets: host android-arm64
+            member: linux-x64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            targets: host
+            member: linux-arm64
+    name: steam (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Steamworks SDK headers (the game's 1.60, and 1.65 for the skew report)
+        run: |
+          tools/direct/steam/fetch-sdk.sh "$RUNNER_TEMP/sdk-game" game
+          tools/direct/steam/fetch-sdk.sh "$RUNNER_TEMP/sdk-lib" library
+      - name: Generate and build (${{ matrix.targets }})
+        run: |
+          export ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}
+          LIB_SDK_DIR="$RUNNER_TEMP/sdk-lib" JOBS=4 sh tools/direct/steam/build.sh "$RUNNER_TEMP/sdk-game" out ${{ matrix.targets }}
+          cat out/gen/coverage.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Round-trip suite against the test double
+        run: |
+          sh tools/direct/steam/tests/run.sh out host | tee out/host/test-output.txt
+          { echo '```'; tail -20 out/host/test-output.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Valve's real library behind the proxy, no Steam client
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/sw.nupkg" "$NUPKG_URL"
+          echo "$NUPKG_SHA256  $RUNNER_TEMP/sw.nupkg" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/valve"
+          unzip -q -j -o "$RUNNER_TEMP/sw.nupkg" "runtimes/${{ matrix.member }}/native/libsteam_api.so" -d "$RUNNER_TEMP/valve"
+          want=$([ "${{ matrix.member }}" = linux-x64 ] && echo "$LIB_X64_SHA256" || echo "$LIB_ARM64_SHA256")
+          echo "$want  $RUNNER_TEMP/valve/libsteam_api.so" | sha256sum -c -
+          sh tools/direct/steam/tests/real_library.sh out host "$RUNNER_TEMP/valve/libsteam_api.so"
+      - name: The same with the native engine's steam bridge in front (arm64, as on the phone today)
+        if: matrix.arch == 'arm64'
+        run: |
+          set -eu
+          sh tools/native-engine/steam-bridge/build.sh "$RUNNER_TEMP/valve/libsteam_api.so" "$RUNNER_TEMP/bridge"
+          command cp -f "$RUNNER_TEMP/valve/libsteam_api.so" "$RUNNER_TEMP/bridge/libsteam_api.so"
+          sh tools/direct/steam/tests/real_library.sh out host "$RUNNER_TEMP/bridge/libsteam_api64.so"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-steam-${{ matrix.arch }}
+          path: |
+            out/gen/coverage.md
+            out/gen/coverage.json
+            out/host/test-report.json
+            out/host/test-output.txt
+            out/host/libsteam_api.so
+            out/host/lanner-steam-proxy
+            out/host/steam-init-probe
+            out/android-arm64/libsteam_api.so
+            out/android-arm64/steam-init-probe
+          if-no-files-found: warn

@@ -38,6 +38,8 @@ build_side() {  # compiler, dir, shim link flags, with tests (1/0)
     compile "$cxx" "$dir" "" "$out/gen/gen_shim.cpp" "$out/gen/gen_names.cpp" "$here/src/shim_core.cpp"
     $cxx -shared -o "$dir/libsteam_api.so" "$dir/obj/gen_shim.o" "$dir/obj/gen_names.o" "$dir/obj/shim_core.o" \
         -Wl,-soname,libsteam_api.so -Wl,-Bsymbolic -Wl,-z,defs -Wl,--gc-sections $shimlink
+    # the probe makes the game's first Steam call (init) plus six read-only ones: CI and the first phone check
+    $cxx $flags -o "$dir/steam-init-probe" "$here/tests/init_probe.cpp" -ldl $([ "$tests" = 1 ] || echo -static-libstdc++)
     [ "$tests" = 1 ] || return 0
     compile "$cxx" "$dir" "" "$out/gen/gen_proxy.cpp" "$here/src/proxy_main.cpp" "$out/gen/gen_mock.cpp" \
         "$here/tests/mock_core.cpp" "$out/gen/gen_test.cpp" "$here/tests/test_main.cpp" "$out/gen/gen_layout.cpp"
@@ -58,7 +60,7 @@ for target in "$@"; do
     android-arm64)
         ndk=${ANDROID_NDK_HOME:-$(ls -d "$HOME"/Android/Sdk/ndk/* 2>/dev/null | sort -V | tail -1)}
         cxx="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-linux-android26"
-        build_side "$cxx" "$out/android-arm64" "-static-libstdc++ -llog" 0
+        build_side "$cxx" "$out/android-arm64" "-static-libstdc++ -Wl,--exclude-libs,ALL -Wl,-S -llog" 0
         ;;
     linux-arm64)
         build_side "${CXX_ARM64:-aarch64-linux-gnu-g++}" "$out/linux-arm64" "-pthread" 1
