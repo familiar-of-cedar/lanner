@@ -29,6 +29,7 @@ off-phone proofs use. OUT gets, as hard links where the filesystem allows and co
 Game files are read and linked on this machine only; nothing here uploads or prints their contents.
 """
 import argparse
+import hashlib
 import json
 import os
 import runpy
@@ -162,6 +163,17 @@ def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties
         for k in sorted(props):
             v = props[k]
             f.write("%s=%s\n" % (k, ("true" if v else "false") if isinstance(v, bool) else v))
+    # direct-assemblies.json (DirectCompose.kt writes the same): every managed assembly the runtime loads, sha256 and origin,
+    # the input list for the AOT tool (images are valid only for byte-identical inputs).
+    rows = []
+    for n in sorted(os.listdir(out)):
+        if n.lower().endswith(".dll"):
+            with open(os.path.join(out, n), "rb") as fh:
+                data = fh.read()
+            origin = "override" if n in replaced else ("kit" if n.lower() in kit_lower else "game")
+            rows.append({"name": n, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "source": origin})
+    with open(os.path.join(out, "direct-assemblies.json"), "w") as f:
+        json.dump({"format": 1, "assemblies": rows}, f, indent=1)
     packs = sorted(n for n in os.listdir(game_dir) if n.lower().endswith(".pck"))
     report = {"assembly": asm, "data": out, "source": src_dir, "pack": os.path.join(game_dir, packs[0]) if packs else None,
               "machine": machine, "kit": kit, "kit_files": len(kit_names), "game_assemblies": taken, "patched": patched,

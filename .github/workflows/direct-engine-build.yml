@@ -200,3 +200,4 @@ jobs:
           grep -q "direct: .NET runtime .*libcoreclr.so (CoreCLR)" run.log
           grep -q "direct: starting the runtime with [0-9]* assemblies" run.log
           grep -q "BENCH" run.log
+# (host job: Maven Central 429s are transient; push again to re-run, workflow_dispatch needs admin rights)
