@@ -49,7 +49,7 @@ static std::string atlas_text(const char *path) {
 }
 
 int main(int argc, char **argv) {
-	int bad_total = 0;
+	int bad_total = 0, leaks_total = 0;
 	for (int i = 1; i < argc; i += 2) {
 		const std::string path = argv[i];
 		std::vector<uint8_t> d = slurp(argv[i]);
@@ -112,16 +112,64 @@ int main(int argc, char **argv) {
 				}
 			}
 		}
+		// Leaks: play animation A to its end, switch to B; a slot B does not key must be at its setup attachment
+		// and the draw order must be the setup one when B has no draw order timeline.
+		int leaks = 0;
+		for (const Animation &a : data->animations) {
+			for (const Animation &b : data->animations) {
+				if (&a == &b) {
+					continue;
+				}
+				Skeleton sk(data.get());
+				if (!data->skins.empty() && !sk.skin) {
+					sk.set_skin(data->skins.front()->name);
+				}
+				AnimationState st(&sd);
+				st.set_animation(0, a.name, false);
+				st.update(std::max(a.duration, 0.01f));
+				st.apply(sk);
+				st.set_animation(0, b.name, true);
+				st.update(1.0f / 60);
+				st.apply(sk);
+				std::vector<bool> keyed(data->slots.size(), false);
+				bool order_keyed = false;
+				for (const Timeline &t : b.timelines) {
+					if (t.type == TimelineType::Attachment || t.type == TimelineType::Sequence) {
+						keyed[t.target] = true;
+					}
+					order_keyed |= t.type == TimelineType::DrawOrder;
+				}
+				for (size_t k = 0; k < data->slots.size(); k++) {
+					const SlotData &sl = data->slots[k];
+					const Attachment *setup = sl.attachment.empty() ? nullptr : sk.attachment(int(k), sl.attachment);
+					if (!keyed[k] && sk.slots[k].attachment != setup) {
+						leaks++;
+						printf("  leak: %s -> %s: slot '%s' keeps '%s'\n", a.name.c_str(), b.name.c_str(), sl.name.c_str(),
+								sk.slots[k].attachment ? sk.slots[k].attachment->name.c_str() : "");
+					}
+				}
+				if (!order_keyed) {
+					for (size_t k = 0; k < sk.draw_order.size(); k++) {
+						if (sk.draw_order[k] != int(k)) {
+							leaks++;
+							printf("  leak: %s -> %s: draw order not at setup\n", a.name.c_str(), b.name.c_str());
+							break;
+						}
+					}
+				}
+			}
+		}
 		std::string unsupported;
 		for (const std::string &u : data->unsupported) {
 			unsupported += u + ";";
 		}
 		printf("%s: version %s bones %zu slots %zu skins %zu animations %zu steps %d events %d vertices %d "
-			   "missing_regions %zu unsupported [%s] bad %d\n",
+			   "missing_regions %zu unsupported [%s] bad %d leaks %d\n",
 				path.c_str(), data->version.c_str(), data->bones.size(), data->slots.size(), data->skins.size(),
-				data->animations.size(), steps, events, verts, missing.size(), unsupported.c_str(), bad);
+				data->animations.size(), steps, events, verts, missing.size(), unsupported.c_str(), bad, leaks);
 		bad_total += bad;
+		leaks_total += leaks;
 	}
-	printf("REAL done bad=%d\n", bad_total);
-	return bad_total ? 1 : 0;
+	printf("REAL done bad=%d leaks=%d\n", bad_total, leaks_total);
+	return bad_total || leaks_total ? 1 : 0;
 }

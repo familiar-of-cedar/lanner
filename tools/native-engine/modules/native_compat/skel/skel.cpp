@@ -489,6 +489,7 @@ bool Skeleton::set_attachment(const std::string &slot_name, const std::string &k
 		slots[s].sequence_index = -1;
 	}
 	slots[s].attachment = a;
+	slots[s].animated = false;
 	return true;
 }
 
@@ -1544,6 +1545,7 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 				continue;
 			}
 			const auto &order = tl.draw_orders[i];
+			sk.draw_order_animated = true;
 			if (order.empty()) {
 				for (size_t s = 0; s < sk.draw_order.size(); s++) {
 					sk.draw_order[s] = int(s);
@@ -1640,6 +1642,7 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 					s.sequence_index = -1;
 				}
 				s.attachment = a;
+				s.animated = true;
 				break;
 			}
 			case TimelineType::RGBA:
@@ -1809,6 +1812,7 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 						break;
 				}
 				s.sequence_index = std::max(0, std::min(index, count - 1));
+				s.animated = true;
 				break;
 			}
 			case TimelineType::Inherit: {
@@ -2030,6 +2034,18 @@ void AnimationState::apply(Skeleton &sk) {
 		for (auto &s : sk.slots) {
 			s.color = s.data->color;
 			s.dark = s.data->dark;
+			s.deform.clear();
+			if (s.animated) {
+				s.attachment = s.data->attachment.empty() ? nullptr : sk.attachment(s.data->index, s.data->attachment);
+				s.sequence_index = -1;
+				s.animated = false;
+			}
+		}
+		if (sk.draw_order_animated) {
+			for (size_t i = 0; i < sk.draw_order.size(); i++) {
+				sk.draw_order[i] = int(i);
+			}
+			sk.draw_order_animated = false;
 		}
 	}
 	for (size_t t = 0; t < tracks.size(); t++) {

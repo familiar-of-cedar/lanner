@@ -274,6 +274,7 @@ struct Slot {
 	const Attachment *attachment = nullptr;
 	std::vector<float> deform; // per vertex value offsets; empty when none
 	int sequence_index = -1; // frame of a sequence attachment; -1 = its setup frame
+	bool animated = false; // an animation set the attachment or sequence frame, so the next apply starts from setup
 	void setup(const struct Skeleton &skeleton);
 	const Attachment *drawn() const { return attachment ? attachment->frame(sequence_index) : nullptr; }
 };
@@ -315,6 +316,7 @@ struct Skeleton {
 	std::vector<Bone> bones;
 	std::vector<Slot> slots;
 	std::vector<int> draw_order; // slot indices, back to front
+	bool draw_order_animated = false; // a draw order timeline set draw_order, so the next apply starts from setup
 	std::vector<IkConstraint> ik;
 	std::vector<TransformConstraint> transforms;
 	std::vector<PathConstraint> paths;
