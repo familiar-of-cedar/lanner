@@ -3658,6 +3658,21 @@ class NativeEngineCheckTest(unittest.TestCase):
         self.assertEqual("droiddeck-game-env: free memory: skipped, the native engine was started ahead of this launch\n",
                          err.getvalue())
 
+    def test_free_memory_late_says_so_in_the_launch_line(self):
+        free = lambda launch_dir, app_id, engine=None: "method=none availableMb=2898->2898"
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            MODULE["before_native_run"]([], {"DROIDDECK_EXP_FREE_MEMORY": "1", "DROIDDECK_EXP_FREE_MEMORY_LATE": "1"}, "42", free=free)
+            MODULE["before_native_run"]([], {"DROIDDECK_EXP_FREE_MEMORY": "1"}, "42", free=free)
+        first, second = err.getvalue().splitlines()
+        self.assertEqual("droiddeck-game-env: free memory: method=none availableMb=2898->2898; free-memory-late: the app frees memory once "
+                         "after the game's first frame (droiddeck-late-free-memory below)", first)
+        self.assertEqual("droiddeck-game-env: free memory: method=none availableMb=2898->2898", second)
+        self.assertIn("free-memory-late", MODULE["EXPERIMENTS"])
+        self.assertIn("free-memory-late", MODULE["SESSION_EXPERIMENTS"])
+        self.assertIn("spine-pooled", MODULE["EXPERIMENTS"])
+        self.assertNotIn("spine-pooled", MODULE["SESSION_EXPERIMENTS"])
+
     def test_the_later_check_waits_for_the_launch_then_cleans_up(self):
         gone = subprocess.Popen(["true"])
         gone.wait()

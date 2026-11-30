@@ -61,6 +61,9 @@ object LaunchInfo {
 
     fun firstFrame(now: Long) { if (firstFrameAt == 0L) firstFrameAt = now }
 
+    /** Whether the current launch's game has drawn a frame (reset by [engineStarted]). */
+    fun gameFrameSeen(): Boolean = gameFrameAt != 0L
+
     /** The game (any engine, native or Proton) presented a frame at [at]. FrameLogComponent calls this on every poll that
      *  brings game frames, whether or not an activity is showing; frames from before this session or launch are left
      *  out, since the frame ring outlives both. */

@@ -10,6 +10,7 @@ extends Node2D
 # keeps drawing for BATCHTEST_SECONDS so the Vulkan call counter reports steady frames.
 
 const STEP := 1.0 / 60.0
+const SETTLE_FRAMES := 8 # the scene stands still from the capture frame on, so a render thread that is a frame behind saves the same picture
 var sprites: Array = []
 var poly: Polygon2D
 var line: Line2D
@@ -125,7 +126,7 @@ func _process(_delta: float) -> void:
 		line.points = lp
 	if not "canvas" in skip:
 		canvas.queue_redraw()
-	if frames == capture_frame:
+	if frames == capture_frame + SETTLE_FRAMES:
 		_capture()
 
 func _paint() -> void:

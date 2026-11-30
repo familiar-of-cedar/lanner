@@ -1530,7 +1530,7 @@ class CanvasPolyPoolPatchTest(unittest.TestCase):
 
     def source(self, mod):
         return ("int a;\n" + mod["DESTRUCTOR"] + "}\n" + mod["REQUEST"] + "int x) {\n" + mod["CREATE"] + "	array();\n" +
-                mod["CREATED"] + "}\n" + "void f() {\n" + mod["FREE_ARRAYS"] + "}\n")
+                mod["CREATED"] + "}\n" + "void f() {\n" + mod["FREE_ARRAYS"] + "}\n" + mod["RENDER"] + "}\n")
 
     def test_wired_into_request_free_and_destructor(self):
         mod = self.module()
@@ -1547,6 +1547,9 @@ class CanvasPolyPoolPatchTest(unittest.TestCase):
         self.assertIn("droiddeck_poly_pool_release(p_polygon);", out)
         self.assertIn("droiddeck_poly_pool_free_all();", out[out.index(mod["DESTRUCTOR"]):])
         self.assertIn("DROIDDECK_NATIVE_CANVAS_POLY_POOL", out)
+        render = out[out.index(mod["RENDER"]):]
+        self.assertTrue(render[len(mod["RENDER"]):].lstrip().startswith("droiddeck_poly_pool_flush();"))
+        self.assertEqual(out.count("buffer_update("), 1)
 
     def test_a_chunk_is_reused_only_after_the_frame_delay_and_the_pool_has_a_cap(self):
         out = self.module()["patch_source"](self.source(self.module()))
@@ -1557,7 +1560,7 @@ class CanvasPolyPoolPatchTest(unittest.TestCase):
 
     def test_every_anchor_is_needed(self):
         mod = self.module()
-        for name in ("DESTRUCTOR", "CREATE", "CREATED", "FREE_ARRAYS", "REQUEST"):
+        for name in ("DESTRUCTOR", "CREATE", "CREATED", "FREE_ARRAYS", "REQUEST", "RENDER"):
             with self.assertRaises(SystemExit, msg=name):
                 mod["patch_source"](self.source(mod).replace(mod[name], "", 1))
         with self.assertRaises(SystemExit):

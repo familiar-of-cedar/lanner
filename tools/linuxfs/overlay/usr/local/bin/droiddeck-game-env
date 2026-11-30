@@ -3780,6 +3780,8 @@ def before_native_run(notes, env, app_id, free=free_memory):
         summary = "skipped, the native engine was started ahead of this launch"
     else:
         summary = free(os.environ.get("BL_LAUNCH_DIR"), app_id, engine="native")
+    if experiment(env, "free-memory-late"):
+        summary += "; free-memory-late: the app frees memory once after the game's first frame (droiddeck-late-free-memory below)"
     print("droiddeck-game-env: free memory: " + summary, file=sys.stderr, flush=True)
 
 

@@ -34,6 +34,8 @@ internal object FreeMemory {
 
     const val SESSION_START = "session_start"
     const val GAME_EXEC = "game_exec"
+    /** The step run once after a native game's first frame (experiment free-memory-late, [LateFreeMemory]). */
+    const val GAME_LATE = "game_late"
     /** The guest's request and the app's answer in the launch directory (droiddeck-game-env free_memory). */
     const val REQUEST = "free-memory"
     const val DONE = "free-memory-done"
@@ -58,6 +60,11 @@ internal object FreeMemory {
     const val QUIET_AFTER_MS = 30_000L
 
     @Volatile var quietUntil = 0L
+        private set
+
+    /** The last finished run: its reason, the method it ended with and when (SystemClock.elapsedRealtime). */
+    class Ran(val reason: String, val method: String, val at: Long)
+    @Volatile var lastRan: Ran? = null
         private set
     private val lock = Any()
 
@@ -165,6 +172,10 @@ internal object FreeMemory {
     fun parseFullStallUs(psi: String): Long? =
         Regex("""(?m)^full .*\btotal=(\d+)""").find(psi)?.groupValues?.get(1)?.toLongOrNull()
 
+    /** Percent of the last 10 s in which some task waited on memory (the "some" line of /proc/pressure/memory). */
+    fun parseSomeAvg10(psi: String): Double? =
+        Regex("""(?m)^some .*\bavg10=([0-9.]+)""").find(psi)?.groupValues?.get(1)?.toDoubleOrNull()
+
     fun parseAdj(text: String?): Int? = text?.trim()?.toIntOrNull()
 
     fun fields(r: Result): Map<String, Any?> = linkedMapOf(
@@ -204,6 +215,7 @@ internal object FreeMemory {
         context: Context,
         reason: String,
         needMb: Int,
+        limits: Limits = Limits.LAUNCH,
         wanted: (MemoryReadout.Device?) -> Boolean = { wanted(it, needMb) },
     ): Result = synchronized(lock) {
         val app = context.applicationContext
@@ -221,12 +233,13 @@ internal object FreeMemory {
                 if (!needsBalloon(killFreed, afterKill, needMb) || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     Result(reason, "kill_background", packages, before, afterKill, killFreed)
                 } else {
-                    val b = balloon(app, afterKill!!)
+                    val b = balloon(app, afterKill!!, limits)
                     sleep(KILL_SETTLE_MS)
                     Result(reason, "kill_background+balloon", packages, before, MemoryReadout.device(), killFreed,
                         b.peakMb, b.ms, b.stop, b.appAdj, b.balloonAdj)
                 }
             }.copy(ms = SystemClock.elapsedRealtime() - began)
+            lastRan = Ran(reason, result.method, SystemClock.elapsedRealtime())
             report(result)
             result
         } finally {
@@ -272,7 +285,18 @@ internal object FreeMemory {
 
     private fun adjOf(pid: Int): Int? = runCatching { parseAdj(File("/proc/$pid/oom_score_adj").readText()) }.getOrNull()
 
-    private fun balloon(context: Context, device: MemoryReadout.Device): Balloon {
+    /** How far the balloon may grow and for how long: the launch step takes the most it can, the late one less. */
+    class Limits(val maxMb: Int, val maxMs: Long) {
+        companion object {
+            val LAUNCH = Limits(MAX_MB, MAX_MS)
+            val LATE = Limits(LATE_MAX_MB, LATE_MAX_MS)
+        }
+    }
+
+    const val LATE_MAX_MB = 1536
+    const val LATE_MAX_MS = 4_000L
+
+    private fun balloon(context: Context, device: MemoryReadout.Device, limits: Limits): Balloon {
         val began = SystemClock.elapsedRealtime()
         val appAdj = adjOf(android.os.Process.myPid())
         val client = BalloonClient(context)
@@ -290,7 +314,7 @@ internal object FreeMemory {
             if (!ordered(appAdj, balloonAdj)) {
                 "adj"
             } else {
-                val rule = StopRule(capMb(device.totalKb))
+                val rule = StopRule(minOf(capMb(device.totalKb), limits.maxMb), limits.maxMs)
                 val growBegan = SystemClock.elapsedRealtime()
                 var reason: String? = null
                 while (reason == null) {

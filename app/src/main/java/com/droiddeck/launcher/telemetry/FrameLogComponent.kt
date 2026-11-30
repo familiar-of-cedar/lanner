@@ -25,6 +25,8 @@ class FrameLogComponent(
     private val steamLogs: List<File> = emptyList(),
     private val stderrLogs: List<File> = emptyList(),
     private val onGamePlayed: () -> Unit = {},
+    private val onGameEngine: (com.droiddeck.launcher.session.BootLine.Engine) -> Unit = {},
+    private val onGameFirstFrame: () -> Unit = {},
     private val onGameExit: (GameExitWatch.Exit) -> Unit = {},
 ) : SessionPart() {
     @Volatile private var running = false
@@ -101,7 +103,11 @@ class FrameLogComponent(
                             out.add(frametimes, times, n)
                             lastFrameNs = now
                             firstSince(times, n, t0Ns)?.let { firstNs ->
-                                if (inFront) com.droiddeck.launcher.session.LaunchInfo.gameFrame(wall((0 until n).maxOf { times[it] }))
+                                if (inFront) {
+                                    val seen = com.droiddeck.launcher.session.LaunchInfo.gameFrameSeen()
+                                    com.droiddeck.launcher.session.LaunchInfo.gameFrame(wall((0 until n).maxOf { times[it] }))
+                                    if (!seen && com.droiddeck.launcher.session.LaunchInfo.gameFrameSeen()) runCatching { onGameFirstFrame() }
+                                }
                                 val first = wall(firstNs)
                                 if (steam && !steamSeen) {
                                     steamSeen = true
@@ -130,6 +136,7 @@ class FrameLogComponent(
                             }
                             com.droiddeck.launcher.session.BootLine.parse(it)?.let { engine ->
                                 com.droiddeck.launcher.session.LaunchInfo.engineStarted(engine, wallNow)
+                                runCatching { onGameEngine(engine) }
                                 SessionEvents.record("game.engine", engine.fields())
                             }
                             if (it.startsWith(EXPERIMENTS_LINE)) {

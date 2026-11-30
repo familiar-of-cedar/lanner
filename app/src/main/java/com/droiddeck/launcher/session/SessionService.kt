@@ -655,6 +655,10 @@ class SessionService : Service() {
             if (steamHere) listOf("arm64", "x86_64").map { File(SessionPrefs.steamRoot(this, it), "logs/connection_log.txt") } else emptyList(),
             listOf(File(sessionDir, "session.log"), com.droiddeck.launcher.telemetry.CrashEvidence.x64Log(this)),
             onGamePlayed = { com.droiddeck.launcher.telemetry.RemoteConfig.markPlayed(this) },
+            onGameEngine = { started ->
+                LateFreeMemory.engineStarted(started.path == BootLine.Path.NATIVE, Experiments.on(this, Experiments.FREE_MEMORY_LATE))
+            },
+            onGameFirstFrame = { LateFreeMemory.firstFrame(this) },
         ) { exit ->
             noteGameExited()
             com.droiddeck.launcher.telemetry.RemoteConfig.gameExited(this, exit)
