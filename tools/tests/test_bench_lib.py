@@ -340,8 +340,8 @@ class LevelsTest(unittest.TestCase):
 
     def test_arms(self):
         arm = benchlib.parse_arm("zram-game-late, -hints-idle VKBRIDGE_STATS=10 route:panvk path:proton")
-        self.assertEqual(arm, {"on": ["zram-game-late"], "off": ["hints-idle"], "env": ["VKBRIDGE_STATS=10"], "path": "proton", "route": "panvk"})
-        self.assertEqual(benchlib.parse_arm(""), {"on": [], "off": [], "env": [], "path": None, "route": None})
+        self.assertEqual(arm, {"on": ["zram-game-late"], "off": ["hints-idle"], "env": ["VKBRIDGE_STATS=10"], "path": "proton", "route": "panvk", "cap": None})
+        self.assertEqual(benchlib.parse_arm(""), {"on": [], "off": [], "env": [], "path": None, "route": None, "cap": None})
         for bad in ("Zram", "route:zink", "a -a", "x;y"):
             with self.assertRaises(ValueError):
                 benchlib.parse_arm(bad)
@@ -586,6 +586,35 @@ class RepeatsTest(unittest.TestCase):
         self.assertLess(twice.index("| two |"), twice.index(benchlib.CONFIRM_MARK))
         self.assertLess(twice.index(benchlib.CONFIRM_MARK), twice.index("## Standard bench rows"))
         self.assertIn("- noise-floor | x", twice)
+
+
+class FrameCapAndPowerTest(unittest.TestCase):
+    def test_pacing_against_the_target(self):
+        times = [16.7] * 97 + [30.0, 40.0, 60.0]
+        out = benchlib.frame_stats(times, 2000.0, target_ms=16.667)
+        self.assertEqual(out["over_1p5x_pct"], 3.0)
+        self.assertAlmostEqual(out["p99_over_target"], 60.0 / 16.667, places=1)
+        self.assertNotIn("target_ms", benchlib.frame_stats(times, 2000.0))
+
+    def test_fps_limit_text(self):
+        text = '{\n  "fps_limit": 60,\n  "fullscreen": true\n}\n'
+        self.assertEqual(benchlib.set_fps_limit(text, 120), '{\n  "fps_limit": 120,\n  "fullscreen": true\n}\n')
+        self.assertEqual(benchlib.read_fps_limit(text), 60)
+        with self.assertRaises(ValueError):
+            benchlib.set_fps_limit("{}", 30)
+
+    def test_rails_power(self):
+        rows = [("gpu", 0.0, 3_000_000.0, 0, 2_000_000_000), ("display", 10.0, 2_000_010.0, 0, 2_000_000_000), ("bad", 5.0, 1.0, 0, 1)]
+        out = benchlib.rails_power(rows)
+        self.assertEqual(out["total_w"], 2.5)
+        self.assertEqual(out["rails_w"], {"display": 1.0, "gpu": 1.5})
+
+    def test_cap_is_a_launch_level_change(self):
+        current = {"path": "native", "route": "bridge", "env": [], "switches": {}, "baseline": {}, "pushes": {}, "cap": 60, "game_running": True}
+        wanted = dict(current, cap=30)
+        self.assertEqual(benchlib.plan_change(current, wanted)[0], benchlib.LAUNCH)
+        self.assertEqual(benchlib.plan_change(current, dict(current))[0], benchlib.NONE)
+        self.assertEqual(benchlib.parse_arm("cap:40 zram-game-late")["cap"], 40)
 
 
 if __name__ == "__main__":

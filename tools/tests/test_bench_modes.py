@@ -239,7 +239,7 @@ def arguments(name: str, **changes) -> argparse.Namespace:
     values = dict(scenario="fight", path="native", route="bridge", switch=[], switch_off=[], env=[], name=name, serial="fake",
                   latency_count=0, menu_region="", fight_region="", xcheck=False, keep_config=False, no_results_row=True,
                   mode="screen", reps=2, warmup_reps=0, turns=0, with_latency=0, with_cpu=False, with_perfetto=False,
-                  with_pacing=False, push_file=[], restore_pushed=False, stop_after=False, stop=False, restart=False,
+                  with_pacing=False, with_power=False, fps_cap=None, push_file=[], restore_pushed=False, stop_after=False, stop=False, restart=False,
                   max_thermal_status=2, a="", b="", max_pairs=6, min_pairs=3, noise_sd=benchlib.NOISE_SD_LOG_P99, seed=benchlib.CONFIRM_SEED,
                   keep_running=False)
     values.update(changes)

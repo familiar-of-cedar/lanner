@@ -40,14 +40,22 @@ def percentile(ordered: list[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, int(share * len(ordered)))]
 
 
-def frame_stats(frame_times_ms: list[float], span_ms: float) -> dict:
-    """span_ms is the wall time the frames were taken from, so fps counts frames that never came."""
+def frame_stats(frame_times_ms: list[float], span_ms: float, target_ms: float | None = None) -> dict:
+    """span_ms is the wall time the frames were taken from, so fps counts frames that never came. With
+    target_ms (the frame cap's interval) it adds the pacing figures: the share of frames over 1.5x the target
+    and p99 divided by the target."""
     if not frame_times_ms or span_ms <= 0:
         return {"n": 0, "span_s": round(max(span_ms, 0) / 1000.0, 2), "fps": 0.0, "p50": None, "p95": None,
                 "p99": None, "max": None, "over33_per_min": None, "over50_per_min": None}
     ordered = sorted(frame_times_ms)
     minutes = span_ms / 60000.0
+    pacing = {}
+    if target_ms:
+        pacing = {"target_ms": round(target_ms, 2),
+                  "over_1p5x_pct": round(100.0 * sum(1 for value in ordered if value > 1.5 * target_ms) / len(ordered), 2),
+                  "p99_over_target": round(percentile(ordered, 0.99) / target_ms, 2)}
     return {
+        **pacing,
         "n": len(ordered),
         "span_s": round(span_ms / 1000.0, 2),
         "fps": round(len(ordered) / (span_ms / 1000.0), 1),
@@ -77,9 +85,9 @@ def select_frames(frames: list[tuple[int, float]], windows: list[tuple[int, int]
     return picked, sum(end - start for start, end in merged)
 
 
-def window_stats(frames: list[tuple[int, float]], windows: list[tuple[int, int]]) -> dict:
+def window_stats(frames: list[tuple[int, float]], windows: list[tuple[int, int]], target_ms: float | None = None) -> dict:
     picked, span = select_frames(frames, windows)
-    return frame_stats(picked, span)
+    return frame_stats(picked, span, target_ms)
 
 
 INPUT_LEAD_MS = 100
@@ -652,7 +660,7 @@ EXPERIMENT_LEVEL = {
 }
 # The route buttons and env lines (droiddeckctl env set) are read when the session starts; a pushed file
 # replaces something a game process has mapped, so it needs that process gone.
-OTHER_LEVEL = {"route": SESSION, "env": SESSION, "path": LAUNCH, "push": LAUNCH}
+OTHER_LEVEL = {"route": SESSION, "env": SESSION, "path": LAUNCH, "push": LAUNCH, "cap": LAUNCH}
 
 
 def switch_id(tag: str) -> str:
@@ -690,6 +698,8 @@ def plan_change(current: dict | None, wanted: dict) -> tuple[str, list[str]]:
             reasons.append((apply_level(tag), f"{tag} {now} -> {target}"))
     if (current.get("pushes") or {}) != (wanted.get("pushes") or {}):
         reasons.append((OTHER_LEVEL["push"], "pushed files differ"))
+    if current.get("cap") != wanted.get("cap"):
+        reasons.append((OTHER_LEVEL["cap"], f"frame cap {current.get('cap')} -> {wanted.get('cap')}"))
     if not current.get("game_running"):
         reasons.append((LAUNCH, "the game is not running"))
     level = max((item[0] for item in reasons), key=LEVEL_ORDER.get, default=NONE)
@@ -698,10 +708,13 @@ def plan_change(current: dict | None, wanted: dict) -> tuple[str, list[str]]:
 
 def parse_arm(text: str) -> dict:
     """An arm of --mode confirm: words separated by spaces or commas. `tag` turns an experiment on, `-tag` off,
-    `KEY=VALUE` is a session env line, `path:native|proton` and `route:panvk|bridge|venus` replace --path/--route."""
-    arm: dict = {"on": [], "off": [], "env": [], "path": None, "route": None}
+    `KEY=VALUE` is a session env line, `path:native|proton` and `route:panvk|bridge|venus` replace --path/--route, `cap:N` sets the native frame cap."""
+    arm: dict = {"on": [], "off": [], "env": [], "path": None, "route": None, "cap": None}
     for word in re.split(r"[\s,]+", text.strip()):
         if not word:
+            continue
+        if re.fullmatch(r"cap:[0-9]{2,3}", word):
+            arm["cap"] = int(word[4:])
             continue
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word):
             arm["env"].append(word)
@@ -1094,3 +1107,30 @@ def validate_confirm(summary: dict) -> list[str]:
         if metric not in (summary.get("intervals") or {}):
             problems.append(f"intervals.{metric} missing")
     return problems
+
+
+# ---------------------------------------------------------------- frame cap and power rails
+
+def set_fps_limit(text: str, cap: int) -> str:
+    """settings.save with its fps_limit replaced; every other byte stays."""
+    new, count = re.subn(r'("fps_limit"\s*:\s*)\d+', lambda m: f"{m.group(1)}{cap}", text, count=1)
+    if count != 1:
+        raise ValueError("no fps_limit in settings.save")
+    return new
+
+
+def read_fps_limit(text: str) -> int | None:
+    found = re.search(r'"fps_limit"\s*:\s*(\d+)', text)
+    return int(found.group(1)) if found else None
+
+
+def rails_power(rows: list[tuple[str, float, float, int, int]]) -> dict:
+    """Average power from cumulative energy counters. rows: (rail, first uWs, last uWs, first ns, last ns) of
+    each power.* counter track of a Perfetto trace. Returns total watts (sum of rails) and watts per rail."""
+    per = {}
+    for rail, e0, e1, t0, t1 in rows:
+        seconds = (t1 - t0) / 1e9
+        if seconds <= 0 or e1 < e0:
+            continue
+        per[rail] = (e1 - e0) / 1e6 / seconds
+    return {"total_w": round(sum(per.values()), 3), "rails_w": {key: round(value, 3) for key, value in sorted(per.items())}}

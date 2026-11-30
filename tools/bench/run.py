@@ -36,6 +36,16 @@ FIGHT_START_S = 100
 XCHECK_FLICK_MS = 50
 EARLY_ACCESS_PROCEED = (807, 568)  # session-output coordinates of the notice's only button
 
+POWER_CONFIG = """
+buffers { size_kb: 4096 fill_policy: DISCARD }
+data_sources { config { name: "android.power" android_power_config { battery_poll_ms: 1000 collect_power_rails: true
+  battery_counters: BATTERY_COUNTER_CURRENT battery_counters: BATTERY_COUNTER_VOLTAGE } } }
+duration_ms: %(duration_ms)d
+"""
+SETTINGS_DIR = "/root/.local/share/SlayTheSpire2/steam/*"
+CAP_BACKUP = "/root/lab4-settings-backup"
+TRACE_PROCESSOR = sorted(Path.home().glob(".local/share/perfetto/prebuilts/trace_processor_shell*"))
+
 PERFETTO_CONFIG = """
 buffers { size_kb: 98304 fill_policy: RING_BUFFER }
 buffers { size_kb: 4096 fill_policy: RING_BUFFER }
@@ -568,6 +578,43 @@ class Bench:
         self.sh(f"rm -f {remote}")
         return str(local) if local.exists() and local.stat().st_size > 0 else None
 
+    def power_start(self, seconds: int) -> None:
+        """Perfetto's android.power source: the power rails' cumulative energy, once a second."""
+        remote = "/data/misc/perfetto-traces/bench-power.pftrace"
+        self.sh(f"rm -f {remote}")
+        process = subprocess.Popen(["adb", "-s", self.serial, "shell", f"perfetto --txt -c - -o {remote}"],
+                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process.stdin.write((POWER_CONFIG % {"duration_ms": seconds * 1000}).encode())
+        process.stdin.close()
+        self.power_process = process
+
+    def power_finish(self, tag: str) -> dict | None:
+        process = getattr(self, "power_process", None)
+        if process is None:
+            return None
+        try:
+            process.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        remote = "/data/misc/perfetto-traces/bench-power.pftrace"
+        local = self.dir / f"power-{tag}.pftrace"
+        subprocess.run(["adb", "-s", self.serial, "pull", remote, str(local)], capture_output=True, timeout=120)
+        self.sh(f"rm -f {remote}")
+        if not local.exists() or not TRACE_PROCESSOR:
+            return None
+        query = ("select t.name as n, min(c.ts) as t0, max(c.ts) as t1, "
+                 "(select value from counter where track_id=t.id order by ts limit 1) as e0, "
+                 "(select value from counter where track_id=t.id order by ts desc limit 1) as e1 "
+                 "from counter c join counter_track t on c.track_id=t.id where t.name like 'power.rails.%' group by t.id")
+        out = subprocess.run([str(TRACE_PROCESSOR[-1]), "-q", "/dev/stdin", str(local)], input=query, capture_output=True,
+                             text=True, timeout=120).stdout
+        rows = []
+        for line in out.splitlines()[1:]:
+            parts = [part.strip('"') for part in line.split(",")]
+            if len(parts) == 5:
+                rows.append((parts[0][len("power.rails."):], float(parts[3]), float(parts[4]), int(parts[1]), int(parts[2])))
+        return benchlib.rails_power(rows) if rows else None
+
     def top_start(self, seconds: int) -> None:
         iterations = max(3, seconds // 5 + 1)
         self.background("top-threads.txt", ["adb", "-s", self.serial, "shell",
@@ -1020,6 +1067,8 @@ class ScreenBench(Bench):
         self.offline: dict | None = None
         self.restored_files: list[dict] = []
         self.ours = False
+        self.cap: int | None = None
+        self.cap_log: list[dict] = []
 
     # ------------------------------------------------------------ what is asked for, what is running
     def tag(self, name: str) -> str:
@@ -1034,7 +1083,7 @@ class ScreenBench(Bench):
         for spec in ([] if args.restore_pushed else args.push_file):
             local, guest = benchlib.parse_push(spec)
             pushes[guest] = hashlib.sha256(Path(local).read_bytes()).hexdigest()
-        return {"path": args.path, "route": args.route, "switches": switches, "env": list(args.env), "pushes": pushes}
+        return {"path": args.path, "route": args.route, "switches": switches, "env": list(args.env), "pushes": pushes, "cap": args.fps_cap}
 
     def load_marker(self) -> dict | None:
         try:
@@ -1054,7 +1103,7 @@ class ScreenBench(Bench):
             "route_owner_before": getattr(self, "route_owner_before", None),
             "pushes": {item["guest_path"]: item["sha256_pushed"] for item in self.pushed}, "pushed": self.pushed,
             "launches": self.launches, "rep_in_launch": self.rep_in_launch, "launched_local": self.launched_local,
-            "preflight": pre,
+            "cap": self.cap, "preflight": pre,
         }
         SCREEN_MARKER.write_text(json.dumps(marker, indent=1))
 
@@ -1067,6 +1116,7 @@ class ScreenBench(Bench):
         self.launches = int(marker.get("launches") or 0)
         self.rep_in_launch = int(marker.get("rep_in_launch") or 0)
         self.launched_local = marker.get("launched_local")
+        self.cap = marker.get("cap")
 
     def game_running(self, state: dict | None = None) -> bool:
         focus = ((state or self.ctl("state")).get("session") or {}).get("focus") or {}
@@ -1146,7 +1196,46 @@ class ScreenBench(Bench):
             self.log(f"pushed {local} -> {target} ({digest[:12]}, original {str(record['sha256_original'])[:12]})")
 
     # ------------------------------------------------------------ getting to the main menu
+    def apply_cap(self) -> None:
+        """Set the native engine's fps_limit (settings.save and its .backup) before a launch; the first change
+        copies the originals to CAP_BACKUP, and every change records the hashes."""
+        want = self.args.fps_cap
+        if want is None and self.cap is None:
+            return
+        if want is None:
+            self.restore_cap()
+            return
+        if self.args.path != "native":
+            raise Abort("--fps-cap sets the native engine's settings.save: use --path native")
+        self.phase("frame-cap")
+        out = self.inside(f'set -e; mkdir -p {CAP_BACKUP}; for f in settings.save settings.save.backup; do test -e {CAP_BACKUP}/$f || cp -p {SETTINGS_DIR}/$f {CAP_BACKUP}/$f; done; '
+                          f'grep -ho \'"fps_limit": *[0-9]*\' {SETTINGS_DIR}/settings.save; '
+                          f'sed -i -E \'s/("fps_limit": *)[0-9]+/\\1{want}/\' {SETTINGS_DIR}/settings.save {SETTINGS_DIR}/settings.save.backup; '
+                          f'grep -c \'"fps_limit": {want}\' {SETTINGS_DIR}/settings.save {SETTINGS_DIR}/settings.save.backup; '
+                          f'sha256sum {SETTINGS_DIR}/settings.save {SETTINGS_DIR}/settings.save.backup')
+        was = re.search(r'"fps_limit": *(\d+)', out)
+        counts = re.findall(r"settings\.save(?:\.backup)?:(\d+)", out)
+        hashes = re.findall(r"^([0-9a-f]{64}) ", out, re.M)
+        if counts != ["1", "1"] or len(hashes) != 2:
+            raise Abort(f"settings.save did not take fps_limit {want}: {out[-300:]}")
+        self.cap = want
+        self.cap_log.append({"set": want, "was": int(was.group(1)) if was else None, "sha256": hashes[0]})
+        self.log(f"fps_limit {was.group(1) if was else '?'} -> {want} (settings.save and .backup, {hashes[0][:12]})")
+
+    def restore_cap(self) -> None:
+        if self.cap is None:
+            return
+        out = self.inside(f'set -e; for f in settings.save settings.save.backup; do cp -p {CAP_BACKUP}/$f {SETTINGS_DIR}/$f; done; '
+                          f'sha256sum {SETTINGS_DIR}/settings.save {SETTINGS_DIR}/settings.save.backup {CAP_BACKUP}/settings.save {CAP_BACKUP}/settings.save.backup')
+        hashes = re.findall(r"^([0-9a-f]{64}) ", out, re.M)
+        if len(hashes) != 4 or len(set(hashes)) != 1:
+            raise Abort(f"settings.save was put back but the hashes differ: {hashes}")
+        self.cap_log.append({"restored": True, "sha256": hashes[0]})
+        self.cap = None
+        self.log(f"fps_limit restored, settings.save {hashes[0][:12]}")
+
     def restore_config(self) -> None:
+        self.restore_cap()
         for tag, state_before in reversed(self.restore):
             self.set_switch(tag, state_before, remember=False)
         if self.route_before is not None:
@@ -1237,7 +1326,7 @@ class ScreenBench(Bench):
               and marker.get("session_id") == session.get("id") and marker.get("build_commit") == state.get("apkCommit")):
             self.adopt(marker)
             self.session_id = session.get("id")
-            current = {key: marker.get(key) for key in ("path", "route", "env", "switches", "baseline", "pushes")}
+            current = {key: marker.get(key) for key in ("path", "route", "env", "switches", "baseline", "pushes", "cap")}
             current["game_running"] = self.game_running(state)
         else:
             raise Abort(f"session is {session['phase']} (id {session.get('id')}) and --mode screen did not start it: not touching it; "
@@ -1265,6 +1354,7 @@ class ScreenBench(Bench):
             self.launches = 0
             self.experiments = dict(pre.get("experiments") or {})
             self.apply_pushes()
+            self.apply_cap()
             self.launch_game()
         elif level == benchlib.NONE:
             pre = dict((marker or {}).get("preflight") or {}, reused="session and game")
@@ -1299,6 +1389,7 @@ class ScreenBench(Bench):
             self.ctl("resume")
             self.nap(2)
         self.apply_pushes()
+        self.apply_cap()
         self.launch_game()
         return dict((marker or {}).get("preflight") or {}, reused="session")
 
@@ -1371,6 +1462,8 @@ class ScreenBench(Bench):
             self.perfetto_start(min(60, seconds))
         if args.with_pacing:
             self.pacing_start(seconds)
+        if args.with_power:
+            self.power_start(seconds)
         self.nap(1.5)
         self.steps = []
         self.phase("fight", index)
@@ -1386,6 +1479,8 @@ class ScreenBench(Bench):
                   "thermal_end": {"battery_c": thermal.get("batteryC"), "status": thermal.get("status")}}
         if args.with_pacing:
             record["pacing"] = self.pacing_finish()
+        if args.with_power:
+            record["power"] = self.power_finish(f"rep{index}")
         if args.with_perfetto:
             trace = self.perfetto_finish()
             if trace:
@@ -1436,10 +1531,11 @@ class ScreenBench(Bench):
             summary["frames"]["overall"] = benchlib.window_stats(frames, [tuple(rep["window_ms"]) for rep in measured])
         for rep in self.reps:
             start, end = rep["window_ms"]
-            rep["frames"] = {"overall": benchlib.window_stats(frames, [(start, end)]),
-                             "animation": benchlib.window_stats(frames, benchlib.animation_windows(rep["steps"])),
-                             "card_plays": benchlib.window_stats(frames, benchlib.animation_windows(rep["steps"], ("card",))),
-                             "enemy_turns": benchlib.window_stats(frames, benchlib.animation_windows(rep["steps"], ("end_turn",)))}
+            target = 1000.0 / self.args.fps_cap if self.args.fps_cap else None
+            rep["frames"] = {"overall": benchlib.window_stats(frames, [(start, end)], target),
+                             "animation": benchlib.window_stats(frames, benchlib.animation_windows(rep["steps"]), target),
+                             "card_plays": benchlib.window_stats(frames, benchlib.animation_windows(rep["steps"], ("card",)), target),
+                             "enemy_turns": benchlib.window_stats(frames, benchlib.animation_windows(rep["steps"], ("end_turn",)), target)}
             rep["memory"] = benchlib.sampler_summary(samples, start, end)
             rep["enemy_hp_checks"] = [step["enemy_hp"] for step in rep["steps"] if "enemy_hp" in step]
             rep["metrics"] = benchlib.rep_metrics(rep)
@@ -1460,7 +1556,7 @@ class ScreenBench(Bench):
             "spread_log": {field: benchlib.spread([value[field] for value in values]) for field in benchlib.LOG_FIELD.values()},
             "identical": {"ok": not differences, "problems": differences,
                           "basis": "enemy bar full at each start, the scripted health checks, and on the native engine the cards and enemy moves the game logged"},
-            "reuse": self.reuse, "pushed_files": self.pushed + self.restored_files,
+            "reuse": self.reuse, "pushed_files": self.pushed + self.restored_files, "fps_cap": self.args.fps_cap, "cap_log": self.cap_log,
             "offline_evidence": self.offline,
             "left_running": bool(failure is None and not self.args.stop_after),
         })
@@ -1694,6 +1790,8 @@ def main() -> int:
     parser.add_argument("--with-cpu", action="store_true", help="screen/confirm: top -H through every rep")
     parser.add_argument("--with-perfetto", action="store_true", help="screen/confirm: a Perfetto trace of every rep")
     parser.add_argument("--with-pacing", action="store_true", help="screen/confirm: droiddeckctl pacing over every rep")
+    parser.add_argument("--with-power", action="store_true", help="screen/confirm: average watts from the phone's power rails over every rep")
+    parser.add_argument("--fps-cap", type=int, default=None, metavar="N", help="screen/confirm: the native engine's fps_limit for this arm (settings.save, restored at the end)")
     parser.add_argument("--push-file", action="append", default=[], metavar="LOCAL:GUEST_PATH",
                         help="screen: replace an engine or overlay file in the container before the launch (original kept beside it)")
     parser.add_argument("--restore-pushed", action="store_true", help="screen: put back every file an earlier --push-file replaced")
