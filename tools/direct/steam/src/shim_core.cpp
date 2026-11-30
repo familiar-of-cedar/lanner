@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -31,6 +32,7 @@
 #include <android/log.h>
 #endif
 
+#include "paths.h"
 #include "shim.h"
 
 #define LANNER_EXPORT extern "C" __attribute__((visibility("default")))
@@ -242,8 +244,41 @@ bool hello(int fd, uint32_t flags, bool announce)
     return true;
 }
 
+// ---- caches (annotations.CACHED) -----------------------------------------------------------------------
+// Only non-zero answers are kept (zero is "no Steam" / "no pipe", which must be asked again). An entry is valid
+// for one connection epoch and one init generation (do_init and Shutdown bump the generation, a new connection
+// bumps the epoch), never while the proxy is lost, and, for IsSteamRunning, for a short time only.
+struct CacheEntry {
+    bool valid = false;
+    uint64_t value = 0;
+    int64_t at_us = 0;
+    uint32_t epoch = 0, generation = 0;
+};
+std::mutex g_cache_mu;
+CacheEntry g_cache[kCacheSlots];
+std::atomic<bool> g_cache_on{true};
+std::atomic<int64_t> g_running_ttl_us{250000};
+std::once_flag g_cache_env;
+
+void cache_read_env()
+{
+    std::call_once(g_cache_env, [] {
+        if (env_long("LANNER_STEAM_CACHE", 1) == 0)
+            g_cache_on = false;
+        g_running_ttl_us = 1000 * env_long("LANNER_STEAM_IS_RUNNING_TTL_MS", 250);
+    });
+}
+
+void cache_clear()
+{
+    std::lock_guard<std::mutex> lk(g_cache_mu);
+    for (CacheEntry &e : g_cache)
+        e.valid = false;
+}
+
 void mark_lost(const char *what)
 {
+    cache_clear();
     if (!g_lost.exchange(true))
         logf("lost the Steam proxy (%s): Steam calls now return zero until the game initialises Steam again",
              what);
@@ -569,6 +604,160 @@ void *Call::ret_pod(size_t n)
     return slot.data();
 }
 
+bool cache_get(int slot, uint64_t *value)
+{
+    cache_read_env();
+    if (!g_cache_on.load() || g_lost.load())
+        return false;
+    int64_t ttl = slot == kCacheIsSteamRunning ? g_running_ttl_us.load() : 0;
+    if (slot == kCacheIsSteamRunning && ttl <= 0)
+        return false;
+    std::lock_guard<std::mutex> lk(g_cache_mu);
+    const CacheEntry &e = g_cache[slot];
+    if (!e.valid || e.epoch != g_epoch.load() || e.generation != g_generation.load())
+        return false;
+    if (ttl > 0 && now_us() - e.at_us > ttl)
+        return false;
+    *value = e.value;
+    return true;
+}
+
+CacheTicket cache_ticket()
+{
+    return {g_epoch.load(), g_generation.load()};
+}
+
+void cache_put(int slot, uint64_t value, CacheTicket t)
+{
+    cache_read_env();
+    if (!value || !g_cache_on.load() || g_lost.load())
+        return;
+    std::lock_guard<std::mutex> lk(g_cache_mu);
+    // an answer given by a connection or an init that has been replaced since the call began says nothing about this one
+    if (t.epoch != g_epoch.load() || t.generation != g_generation.load())
+        return;
+    g_cache[slot] = {true, value, now_us(), t.epoch, t.generation};
+}
+
+void local_answer(uint32_t method)
+{
+    static std::mutex mu;
+    static std::vector<bool> seen;
+    std::lock_guard<std::mutex> lk(mu);
+    if (seen.size() < g_count)
+        seen.resize(g_count);
+    if (method < g_count && !seen[method]) {
+        seen[method] = true;
+        logf("%s is answered in this process, not by Steam: %s", g_names[method],
+             g_local_why[method] ? g_local_why[method] : "?");
+    }
+}
+
+// ---- path translation ------------------------------------------------------------------------------------
+namespace {
+std::mutex g_paths_mu;
+std::shared_ptr<const PathMap> g_paths;
+std::atomic<bool> g_paths_active{false};
+std::once_flag g_paths_env;
+
+void paths_set(const char *root, const char *rules)
+{
+    auto m = std::make_shared<PathMap>();
+    std::vector<std::string> bad;
+    m->configure(root, rules, &bad);
+    for (const std::string &b : bad)
+        logf("path map: ignoring '%s' (a rule is container=android, both absolute; the root prefix is absolute)",
+             b.c_str());
+    std::lock_guard<std::mutex> lk(g_paths_mu);
+    g_paths = m;
+    g_paths_active = m->active();
+}
+
+std::shared_ptr<const PathMap> paths_get()
+{
+    std::call_once(g_paths_env, [] {
+        const char *root = getenv("LANNER_STEAM_ROOT_PREFIX"), *rules = getenv("LANNER_STEAM_PATH_MAP");
+        if ((root && *root) || (rules && *rules)) {
+            paths_set(root, rules);
+            logf("path translation on: container root at '%s'%s%s", root ? root : "(none)",
+                 rules && *rules ? ", extra rules " : "", rules ? rules : "");
+        }
+    });
+    std::lock_guard<std::mutex> lk(g_paths_mu);
+    return g_paths;
+}
+
+void note_path(uint32_t method, const char *what, const std::string &from, const std::string &to, bool mapped)
+{
+    static std::mutex mu;
+    static std::map<uint32_t, int> told;
+    std::lock_guard<std::mutex> lk(mu);
+    if (told[method]++ >= 2)
+        return;
+    if (mapped)
+        logf("%s: %s '%s' -> '%s'", method < g_count ? g_names[method] : "?", what, from.c_str(), to.c_str());
+    else
+        logf("%s: %s '%s' is not under any mapped root; passed on unchanged", method < g_count ? g_names[method] : "?",
+             what, from.c_str());
+}
+
+// container -> Android for a string Steam returned. Unmapped or relative strings come back as they were.
+std::string path_android(const std::string &guest, uint32_t method)
+{
+    auto m = paths_get();
+    if (!g_paths_active.load() || !m || guest.empty() || guest[0] != '/')
+        return guest;
+    std::string out;
+    bool mapped = m->to_android(guest, &out);
+    note_path(method, "Steam's path", guest, out, mapped);
+    return mapped ? out : guest;
+}
+}  // namespace
+
+GuestPath::GuestPath(const char *android, uint32_t method) : p_(android)
+{
+    if (!android)
+        return;
+    auto m = paths_get();
+    if (!g_paths_active.load() || !m || android[0] != '/')
+        return;
+    if (m->to_guest(android, &s_)) {
+        note_path(method, "the game's path", android, s_, true);
+        p_ = s_.c_str();
+    } else {
+        note_path(method, "the game's path", android, "", false);
+    }
+}
+
+void path_out(char *buf, size_t cap, uint32_t method)
+{
+    if (!buf || cap == 0)
+        return;
+    paths_get();
+    if (!g_paths_active.load())
+        return;
+    size_t n = strnlen(buf, cap);
+    if (n == cap)
+        return;  // not a string: Steam did not write one
+    std::string android = path_android(std::string(buf, n), method);
+    if (android.size() >= cap) {
+        logf("%s: the path in the Android view is %zu bytes, the caller's buffer holds %zu: truncated (as Steam does)",
+             method < g_count ? g_names[method] : "?", android.size(), cap);
+        android.resize(cap - 1);
+    }
+    memcpy(buf, android.c_str(), android.size() + 1);
+}
+
+const char *Call::ret_path()
+{
+    const char *s = r.str();
+    if (!s)
+        return nullptr;
+    std::string &slot = t_strings[method_];
+    slot = path_android(s, method_);
+    return slot.c_str();
+}
+
 void unsupported(uint32_t method)
 {
     static std::mutex mu;
@@ -683,6 +872,22 @@ LANNER_EXPORT void lanner_steam_set_socket(const char *path)
     std::lock_guard<std::mutex> lk(g_mu);
     g_path = path ? path : "";
     g_path_given = true;
+}
+
+// Test and lab hooks: the same settings the environment gives (LANNER_STEAM_ROOT_PREFIX, LANNER_STEAM_PATH_MAP,
+// LANNER_STEAM_CACHE, LANNER_STEAM_IS_RUNNING_TTL_MS).
+LANNER_EXPORT void lanner_steam_set_path_map(const char *root, const char *rules)
+{
+    paths_get();  // the environment is read once, before this replaces it
+    paths_set(root, rules);
+}
+
+LANNER_EXPORT void lanner_steam_set_cache(int enabled, long is_running_ttl_ms)
+{
+    cache_read_env();
+    g_cache_on = enabled != 0;
+    g_running_ttl_us = 1000 * is_running_ttl_ms;
+    cache_clear();
 }
 
 // 0 never connected, 1 connected, 2 lost.

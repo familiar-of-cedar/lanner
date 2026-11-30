@@ -5,6 +5,8 @@
 //   LANNER_MOCK_NO_STEAM=1   init answers k_ESteamAPIInitResult_NoSteamClient, like Valve's library without Steam
 //   LANNER_MOCK_TRACE=FILE   after each call: "<previous call hash> <last call hash>"
 //   LANNER_MOCK_EVENTS=FILE  appended: init / shutdown
+//   LANNER_MOCK_PATH=PATH    path-returning functions return PATH (tests of the shim's path translation)
+//   LANNER_MOCK_SHUTDOWN_STALL_MS=N   SteamAPI_Shutdown takes N ms (a Steam that does not let go)
 //   LANNER_MOCK_CONTROL=FILE read and removed at each callback frame: "post ID SEED SIZE", "postbytes ID HEX",
 //                            "sleep MS", "crash"
 #define STEAM_API_EXPORTS
@@ -98,6 +100,20 @@ void *H::podptr(size_t n)
     t_pod.resize(n);
     fill(t_pod.data(), n);
     return t_pod.data();
+}
+
+void path_fill(char *buf, size_t cap)
+{
+    const char *path = getenv("LANNER_MOCK_PATH");
+    if (!path || !buf || cap == 0)
+        return;
+    snprintf(buf, cap, "%s", path);
+}
+
+const char *path_ret(H &h)
+{
+    const char *path = getenv("LANNER_MOCK_PATH");
+    return path ? path : h.cstr();
 }
 
 void complete(uint64_t call, int callback_id, size_t size, H &h)
@@ -235,6 +251,8 @@ MOCK_EXPORT bool SteamAPI_InitAnonymousUser()
 S_API void S_CALLTYPE SteamAPI_Shutdown()
 {
     event("shutdown");
+    if (const char *stall = getenv("LANNER_MOCK_SHUTDOWN_STALL_MS"))
+        usleep(static_cast<useconds_t>(atol(stall)) * 1000);
     std::lock_guard<std::mutex> lk(g_mu);
     g_queue.clear();
     g_results.clear();

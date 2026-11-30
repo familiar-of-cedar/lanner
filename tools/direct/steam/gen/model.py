@@ -87,10 +87,13 @@ class Func:
         self.callresult = None
         self.oneway = False
         self.alias = False
+        self.local_ret = None   # generated local answer: the C++ value the shim returns, "" for void; None: not generated (hand-written)
+        self.trailing = []      # SDK skew: arguments only the proxy's library takes, passed by the proxy
 
     def wire_sig(self):
+        extra = "".join(f"+{t} {n}={v}" for t, n, v, _ in self.trailing)
         return self.name + "(" + ",".join(f"{p.kind}:{p.ctype}:{p.count or ''}" for p in self.params) + ")" + \
-            f"->{self.ret_kind}:{self.ret}:{self.status}"
+            f"->{self.ret_kind}:{self.ret}:{self.status}{extra}"
 
 
 def load(path):
@@ -216,6 +219,13 @@ def build(api):
         return "val"
 
     def finish(f, err):
+        if f.name in ann.LOCAL_ANSWERS:
+            ret_expr, f.reason = ann.LOCAL_ANSWERS[f.name]
+            f.local_ret = ret_expr or ""   # "" = void
+            f.status = "local"
+            funcs.append(f)
+            return
+        f.trailing = list(ann.TRAILING_ARGS.get(f.name, []))
         if f.name in ann.SPECIAL:
             f.status, f.reason = "special", ann.SPECIAL[f.name]
         elif f.name in ann.UNSUPPORTED:

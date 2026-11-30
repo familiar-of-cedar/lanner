@@ -41,11 +41,18 @@ def count_expr(f, p):
     return f"lanner::cnt({c})"
 
 
-def open_fn(f):
+def extra_decl(f):
+    return "".join(f", {t} {n}" for t, n, _, _ in f.trailing)
+
+
+def open_fn(f, with_extra=False):
+    """The definition's head. with_extra (the test double only): the library's own signature, which has the trailing
+    arguments the SDK of the shim lacks; it is declared under another C++ name and exported by its symbol name."""
     ret = f.ret.strip()
-    if f.alias:
-        return (f'extern "C" __attribute__((visibility("default"))) {ret} lanner_export_{f.name}({decl(f)}) '
-                f'__asm__("{f.name}");\n{ret} lanner_export_{f.name}({decl(f)})\n{{\n')
+    if f.alias or (with_extra and f.trailing):
+        d = decl(f) + (extra_decl(f) if with_extra else "")
+        return (f'extern "C" __attribute__((visibility("default"))) {ret} lanner_export_{f.name}({d}) '
+                f'__asm__("{f.name}");\n{ret} lanner_export_{f.name}({d})\n{{\n')
     return f"S_API {ret} {f.name}({decl(f)})\n{{\n"
 
 
@@ -71,6 +78,14 @@ def nbytes_line(f, p, typed_null=False):
 def shim_fn(f):
     ret = f.ret.strip()
     o = [open_fn(f)]
+    if f.status == "local":
+        for p in f.params:
+            o.append(f"    (void){p.name};\n")
+        o.append(f"    lanner::local_answer({f.mid});\n")
+        if f.local_ret:
+            o.append(f"    return {f.local_ret};\n")
+        o.append("}\n\n")
+        return "".join(o)
     if f.status in ("unsupported",):
         for p in f.params:
             o.append(f"    (void){p.name};\n")
@@ -79,6 +94,12 @@ def shim_fn(f):
             o.append(f"    lanner::Pod<{ret}> _ret;\n    return _ret.v();\n")
         o.append("}\n\n")
         return "".join(o)
+    slot = ann.CACHED.get(f.name)
+    if slot:
+        assert not f.params and f.ret_kind == "val", f.name
+        o.append(f"    {{\n        uint64_t _v;\n        if (lanner::cache_get(lanner::{slot}, &_v))\n"
+                 f"            return static_cast<{ret}>(_v);\n    }}\n"
+                 "    const lanner::CacheTicket _ticket = lanner::cache_ticket();\n")
     o.append(f"    lanner::Call _c({f.mid});\n")
     for p in ordered(f):
         n, k = p.name, p.kind
@@ -93,6 +114,8 @@ def shim_fn(f):
             o.append(f"    _c.w.announce({n}, sizeof *{n});\n")
         elif k in ("ref_in", "ref_inout"):
             o.append(f"    _c.w.raw(&{n}, sizeof {n});\n")
+        elif k == "str" and (f.name, n) in ann.PATH_IN:
+            o.append(f"    lanner::GuestPath _gp_{n}({n}, {f.mid});\n    _c.w.str(_gp_{n}.get());\n")
         elif k == "str":
             o.append(f"    _c.w.str({n});\n")
         elif k == "strlist":
@@ -118,6 +141,8 @@ def shim_fn(f):
     elif rk == "handle":
         o.append(f"    if (!_c.invoke())\n        return nullptr;\n"
                  f"    {ret} _ret = reinterpret_cast<{ret}>(static_cast<uintptr_t>(_c.r.u64()));\n")
+    elif rk == "str" and f.name in ann.PATH_RET:
+        o.append(f"    if (!_c.invoke())\n        return nullptr;\n    const char *_ret = _c.ret_path();\n")
     elif rk == "str":
         o.append("    if (!_c.invoke())\n        return nullptr;\n    const char *_ret = _c.ret_str();\n")
     elif rk == "podptr":
@@ -131,7 +156,11 @@ def shim_fn(f):
             o.append(f"    _c.r.raw(&{n}, sizeof {n});\n")
         elif k in ("arr_inout", "arr_out"):
             o.append(f"    _c.r.out({n}, _n_{n});\n")
+            if (f.name, n) in ann.PATH_OUT:
+                o.append(f"    lanner::path_out({n}, _n_{n}, {f.mid});\n")
     o.append("    _c.finish();\n")
+    if slot:
+        o.append(f"    if (!_c.r.bad)\n        lanner::cache_put(lanner::{slot}, static_cast<uint64_t>(_ret.v()), _ticket);\n")
     if rk == "val":
         o.append("    return _ret.v();\n")
     elif rk != "void":
@@ -143,7 +172,7 @@ def shim_fn(f):
 def gen_shim(funcs, proto):
     o = [HEAD, "#define STEAM_API_EXPORTS\n", SDK_INCLUDES, '#include "shim.h"\n#include "sdk_types.h"\n\n']
     for f in funcs:
-        if f.status in ("generated", "unsupported"):
+        if f.status in ("generated", "unsupported") or (f.status == "local" and f.local_ret is not None):
             o.append(shim_fn(f))
     return "".join(o)
 
@@ -159,6 +188,12 @@ def gen_names(funcs, proto):
     o.append("// 0 generated, 1 hand-written, 2 core or local (never sent as a method), 3 unsupported\n")
     code = {"generated": 0, "special": 1, "core": 2, "local": 2, "unsupported": 3}
     o.append("extern const unsigned char g_kinds[] = {" + ",".join(str(code[f.status]) for f in funcs) + "};\n")
+    o.append("// why a function is answered in the game process (nullptr: it is not)\n")
+    o.append("extern const char *const g_local_why[] = {\n")
+    for f in funcs:
+        why = f.reason.replace("\\", "\\\\").replace('"', '\\"') if f.status == "local" else None
+        o.append(f'    {"nullptr" if why is None else chr(34) + why + chr(34)},\n')
+    o.append("};\n")
     o.append("}  // namespace lanner\n")
     return "".join(o)
 
@@ -168,7 +203,10 @@ def gen_names(funcs, proto):
 def proxy_fn(f):
     ret = f.ret.strip()
     o = [f"// {f.name}\nstatic void h_{f.mid}(lanner::Ctx &_c)\n{{\n"]
-    o.append(f"    typedef {ret} (*_f)({ptypes(f)});\n")
+    # the library's own signature: the SDK of the shim plus the arguments only the library takes (annotations.TRAILING_ARGS)
+    lib_types = ptypes(f) + "".join(f", {t}" for t, _, _, _ in f.trailing) if f.params else \
+        ", ".join(t for t, _, _, _ in f.trailing)
+    o.append(f"    typedef {ret} (*_f)({lib_types});\n")
     o.append(f"    _f _fn = reinterpret_cast<_f>(lanner::g_fn[{f.mid}]);\n")
     o.append("    if (!_fn)\n        return _c.fail(lanner::kUnavailable);\n")
     args = []
@@ -202,6 +240,7 @@ def proxy_fn(f):
             o.append(nbytes_line(f, p, True) + f"    {t} {n} = static_cast<{t}>(_c.out(_n_{n}));\n")
     for p in f.params:
         args.append(f"*_r_{p.name}" if p.kind in ("ref_in", "ref_inout") else p.name)
+    args += [v for _, _, v, _ in f.trailing]
     o.append("    if (_c.bad())\n        return;\n")
     call = f"_fn({', '.join(args)})"
     rk = f.ret_kind
@@ -245,7 +284,9 @@ def gen_proxy(funcs):
 
 def mock_fn(f, callback_ids):
     ret = f.ret.strip()
-    o = [open_fn(f) + f"    mock::H _h(\"{f.name}\");\n"]
+    o = [open_fn(f, True) + f"    mock::H _h(\"{f.name}\");\n"]
+    for t, n, _, _ in f.trailing:
+        o.append(f"    _h.in(&{n}, sizeof {n});\n")
     for p in ordered(f):
         n, k = p.name, p.kind
         if k == "val" or k in ("ref_in", "ref_inout"):
@@ -276,6 +317,8 @@ def mock_fn(f, callback_ids):
             o.append(f"    _h.fill(&{n}, sizeof {n});\n")
         elif k in ("arr_inout", "arr_out"):
             o.append(f"    _h.fill({n}, _n_{n});\n")
+            if (f.name, n) in ann.PATH_OUT:
+                o.append(f"    mock::path_fill({n}, _n_{n});\n")
     rk = f.ret_kind
     if rk == "val":
         o.append(f"    {ret} _ret = _h.ret<{ret}>();\n")
@@ -284,6 +327,8 @@ def mock_fn(f, callback_ids):
         o.append("    return _ret;\n")
     elif rk == "handle":
         o.append(f"    return static_cast<{ret}>(_h.handle());\n")
+    elif rk == "str" and f.name in ann.PATH_RET:
+        o.append("    return mock::path_ret(_h);\n")
     elif rk == "str":
         o.append("    return _h.cstr();\n")
     elif rk == "podptr":
@@ -307,8 +352,10 @@ def gen_mock(funcs, api):
 def test_fn(f):
     ret = f.ret.strip()
     counts = {p.count_param for p in f.params if p.count_param}
+    mock_types = ptypes(f) + "".join((", " if (f.params or i) else "") + t for i, (t, _, _, _) in enumerate(f.trailing))
     o = [f"static void t_{f.mid}(Tc &_t)\n{{\n    typedef {ret} (*_f)({ptypes(f)});\n"
-         f"    _f _fs = reinterpret_cast<_f>(_t.shim({f.mid}));\n    _f _fm = reinterpret_cast<_f>(_t.mock({f.mid}));\n"]
+         f"    typedef {ret} (*_fx)({mock_types});\n"
+         f"    _f _fs = reinterpret_cast<_f>(_t.shim({f.mid}));\n    _fx _fm = reinterpret_cast<_fx>(_t.mock({f.mid}));\n"]
     a, b = [], []
     post = []
     for p in ordered(f):
@@ -360,6 +407,7 @@ def test_fn(f):
         else:
             a.append(n)
             b.append(n)
+    b += [v for _, _, v, _ in f.trailing]
     rk = f.ret_kind
     if f.oneway:
         # no reply to compare: the test double records a hash of what it was called with, on both sides
@@ -446,7 +494,15 @@ def coverage(funcs, api, lib_api, entrypoints):
         "json_struct_methods": sum(len(s.get("methods", [])) for s in api["structs"]),
         "json_accessors": sum(len(i.get("accessors", [])) for i in api["interfaces"]),
         "unsupported_list": [{"name": f.name, "why": f.reason} for f in by.get("unsupported", [])],
-        "local_list": [{"name": f.name, "why": f.reason} for f in by.get("local", [])],
+        "local_list": [{"name": f.name, "why": f.reason,
+                        "answer": "hand-written" if f.local_ret is None else (f.local_ret or "(void)")}
+                       for f in by.get("local", [])],
+        "cached": dict(ann.CACHED),
+        "path_in": sorted(f"{a}({b})" for a, b in ann.PATH_IN),
+        "path_out": sorted(f"{a}({b})" for a, b in ann.PATH_OUT),
+        "path_ret": sorted(ann.PATH_RET),
+        "trailing_args": {k: [{"arg": f"{t} {n} = {v}", "why": w} for t, n, v, w in vs]
+                          for k, vs in ann.TRAILING_ARGS.items()},
         "hand_written_list": [{"name": f.name, "why": f.reason} for f in by.get("special", []) + by.get("core", [])],
         "callbacks_total": len(api["callback_structs"]),
         "callbacks_with_pointers": sorted(s["struct"] for s in api["callback_structs"]
@@ -462,7 +518,7 @@ def coverage(funcs, api, lib_api, entrypoints):
         lib = {f.name: f for f in model.build(lib_api)}
         gone = sorted(n for n, f in names.items() if n not in lib and f.status in ("generated", "special"))
         changed = sorted(n for n, f in names.items()
-                         if n in lib and f.status == "generated" and
+                         if n in lib and f.status == "generated" and not f.trailing and
                          ([(p.ctype.replace(" ", ""), p.name) for p in f.params], f.ret.replace(" ", "")) !=
                          ([(p.ctype.replace(" ", ""), p.name) for p in lib[n].params], lib[n].ret.replace(" ", "")))
         ours = {s["struct"]: s for s in api["callback_structs"]}
@@ -470,6 +526,7 @@ def coverage(funcs, api, lib_api, entrypoints):
         cb_changed = sorted(n for n, s in ours.items() if n in theirs and s["fields"] != theirs[n]["fields"])
         cb_gone = sorted(n for n in ours if n not in theirs)
         rep["library_skew"] = {"functions_not_in_library_sdk": gone, "functions_with_changed_signature": changed,
+                               "functions_with_changed_signature_adapted_by_the_proxy": sorted(n for n, f in names.items() if f.trailing and n in lib),
                                "callbacks_with_changed_fields": cb_changed, "callbacks_not_in_library_sdk": cb_gone}
     return rep
 
@@ -483,7 +540,7 @@ def coverage_md(rep):
          f"({rep['generated']} generated, {rep['hand_written']} hand-written) = "
          f"{100 * rep['forwarded_fraction']:.1f}%\n",
          f"- of the generated ones, sent without waiting for a reply (void, inputs only): {rep['oneway']}\n",
-         f"- answered in the game process with a log line: {rep['local']}\n",
+         f"- answered in the game process, never sent to Steam: {rep['local']} (see 'Answered locally' below)\n",
          f"- unsupported (exported, log once, return zero): **{rep['unsupported']}**\n",
          f"- callback structs: {rep['callbacks_total']} carried as bytes; {len(rep['callbacks_with_pointers'])} hold "
          "pointers into the Steam process and are delivered with those pointers as they are (not usable): "
@@ -500,8 +557,20 @@ def coverage_md(rep):
     for u in rep["unsupported_list"]:
         o.append(f"| `{u['name']}` | {u['why']} |\n")
     o.append("\n## Hand-written\n\n| function | why |\n|---|---|\n")
-    for u in rep["hand_written_list"] + rep["local_list"]:
+    for u in rep["hand_written_list"]:
         o.append(f"| `{u['name']}` | {u['why']} |\n")
+    o.append("\n## Answered locally (never sent to Steam)\n\n| function | answer | why |\n|---|---|---|\n")
+    for u in rep["local_list"]:
+        o.append(f"| `{u['name']}` | {u['answer']} | {u['why']} |\n")
+    o.append("\n## Cached in the shim\n\n" + "".join(f"- `{k}`\n" for k in rep["cached"]))
+    o.append("\n## Path translation (container <-> Android)\n\n- input, Android -> container: "
+             + ", ".join(f"`{x}`" for x in rep["path_in"]) + "\n- buffer filled by Steam, container -> Android: "
+             + ", ".join(f"`{x}`" for x in rep["path_out"]) + "\n- returned by Steam, container -> Android: "
+             + ", ".join(f"`{x}`" for x in rep["path_ret"]) + "\n")
+    o.append("\n## Arguments the proxy adds for the library's newer SDK\n\n")
+    for k, vs in rep["trailing_args"].items():
+        for v in vs:
+            o.append(f"- `{k}` + `{v['arg']}`: {v['why']}\n")
     if "library_skew" in rep:
         s = rep["library_skew"]
         o.append("\n## Against the other SDK version (--lib-json)\n\n")
