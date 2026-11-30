@@ -41,6 +41,18 @@ class DirectEngineActivity : GodotActivity() {
         intent.getStringExtra(EXTRA_DOTNET_DIR)?.let { File(it, CRYPTO_LIBRARY) }?.takeIf { it.isFile }?.let { lib ->
             runCatching { System.load(lib.absolutePath) }.onFailure { Log.w(TAG, "could not load ${lib.name}", it) }
         }
+        // Mono 9 on Android loads its components by bare name (components.c skips the runtime directory under
+        // HOST_ANDROID), which only succeeds when the library is already in the process; without marshal-ilgen the
+        // game's first non-blittable marshalling fails. The runtime goes first because the component links to it.
+        intent.getStringExtra(EXTRA_DOTNET_DIR)?.let { dir ->
+            for (name in listOf(MONO_RUNTIME_LIBRARY, MONO_MARSHAL_COMPONENT)) {
+                val lib = File(dir, name)
+                if (!lib.isFile) break
+                runCatching { System.load(lib.absolutePath) }
+                    .onSuccess { Log.i(TAG, "preloaded $name") }
+                    .onFailure { Log.w(TAG, "could not preload $name", it) }
+            }
+        }
         Log.i(TAG, "starting the engine with ${env.size} environment entries")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onCreate(savedInstanceState)
@@ -93,5 +105,7 @@ class DirectEngineActivity : GodotActivity() {
         const val EXTRA_DOTNET_DIR = "direct_dotnet_dir"
         const val EXTRA_ON_SCREEN_PAD = "direct_on_screen_pad"
         private const val CRYPTO_LIBRARY = "libSystem.Security.Cryptography.Native.Android.so"
+        private const val MONO_RUNTIME_LIBRARY = "libmonosgen-2.0.so"
+        private const val MONO_MARSHAL_COMPONENT = "libmono-component-marshal-ilgen.so"
     }
 }
