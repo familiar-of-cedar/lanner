@@ -119,3 +119,21 @@ Notes on what slowed the work down, newest section last. Add a section per track
   but nothing recorded that, so the resumed run had to rediscover it from `gh run list`. A long CI wait should
   leave a note (run ids and what they prove) in the lab request before it starts waiting. `gh run view --log` on
   a 30-job run fails ("too many API requests"); use `--job <id>`.
+
+## Integration squad (direct/engine: packing merge, Steamworks.NET asset, Mono answer)
+
+- **`gh` defaults to the upstream repo here**: `gh run view <id>` answered 404 because the default repo is
+  Droid-Deck/DroidDeck; the fork's runs need `-R familiar-of-cedar/lanner` on every call.
+- **The Linux Steamworks.NET is an x86-64 IL image** (PE machine 0x8664, ILONLY), not AnyCPU, so the composer relabels it
+  like every other game assembly and the composed file's sha256 is not the release's. A naive "composed file equals the
+  pinned hash" check would always refuse; `DirectManaged.verify` recomputes what the composer does (found by running
+  the real file through a PE parse before writing the check, not by reading docs).
+- **A packing-branch check broke the bring-up flow**: `DirectLaunchActivity` refused when the assembly bound `steam_api` and
+  the native folder had no `libsteam_api.so`, even with `direct_allow_no_steam`, i.e. exactly lab request #21's first run.
+  Now skipped when there is no Steam library at all.
+- **`kit-linux-x64-mono` in D1's output folder is empty** (a half-run build); the working desktop Mono kit is
+  `kit-linux-x64-mono-preview7`. Cost one failed boot ("Failed to load hostfxr").
+- **Merging `direct/input` conflicts everywhere an experiment is added**: five places per experiment (constant, switch
+  list, order list, test map, the guest's EXPERIMENTS tuple). Every squad that adds one will conflict with the next.
+- **Gradle merged-assets path** is `intermediates/assets/<variant>/merge<Variant>Assets/`, not `merged_assets` (the CI
+  assertion was wrong on the first draft; checked against a local build).

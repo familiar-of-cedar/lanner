@@ -43,8 +43,11 @@ The generated-conversion fallback (fix B) is not needed. Evidence:
   two builds have the same 1850 other constants (including every interface-version string, so the same init request).
 - **The CLR binds it** (`tests/managed/bindprobe`, run with the owner's copy): the game's real `sts2.dll`, with the 2024.8.0
   Linux assembly in the folder instead of its own (referenced as 1.0.0.0, found as 2024.8.0.0), JIT-compiles all 219
-  methods of its Steam types with **0 failures** under CoreCLR 9.0.23 (no Steam call is made). Mono 9.0.23 (D1's
-  runtime) is INFERRED to accept a higher version of an unsigned assembly; the lab sees it as no `FileLoadException`.
+  methods of its Steam types with **0 failures** under CoreCLR 9.0.23 (no Steam call is made). Mono (D1's
+  runtime) accepting a higher version of an unsigned assembly: **now VERIFIED off-phone** (source of Mono 9.0.0 and 9.0.23,
+  and a real boot of the game's own `sts2.dll` on desktop Mono 9.0 with the 2024.8.0 assembly swapped in; see
+  `docs/direct/engine-1.md` "Does Mono accept the swapped Steamworks.NET"). Only Mono 9.0.23 for Android itself is
+  not run (the lab's first boot shows it as no `FileLoadException`).
 - **The game's own Linux assembly, through the shim, reads everything right** (control run in `packing.sh` with
   `GAME_DLL_DIR`): `SteamAPI.InitEx` through shim, socket, proxy and test double returns OK and all 198 deliverable
   callbacks are read back correctly, so the shim carries exactly what a 4-byte-packed binding reads.
@@ -115,14 +118,15 @@ library must be renamed (issue #22 has the minimal fix).
 
 ## 5. For D1 and the app
 
-- The Linux `Steamworks.NET.dll` must reach `<files>/direct/managed/<appid>/`. For the lab it is the CI artifact
-  `direct-steam-x86_64` (`out/swnet/linux-x64/Steamworks.NET.dll`, MIT, licence beside it) pushed with adb. Shipping it
-  in the APK or fetching it at first launch (pinned sha256, as the native engine does for Valve's library) is D1's call;
-  the file is MIT, the release zip also holds Valve's libraries, which must not be extracted.
+- The Linux `Steamworks.NET.dll` must reach `<files>/direct/managed/<appid>/`. **Decided and built (integration squad,
+  `direct/engine`):** it ships in the APK as an asset of Direct builds, with its MIT licence and a manifest, and the host
+  copies it at compose time and checks its sha256 against the one the build recorded (`DirectManaged`,
+  `docs/direct/engine-1.md` "Steamworks.NET asset"). No adb push is needed any more. The release zip also holds Valve's
+  libraries; the fetch script extracts only the two managed DLLs and the licence.
 - When the game updates its Steamworks.NET (a new interface version or SDK), re-run `GAME_DLL_DIR=... packing.sh`: `refs`
   and the constant diff say at once whether 2024.8.0 still stands in; the shim is generated from SDK 1.60 and needs
   regenerating then anyway.
-- Risks left: Mono's version handling (INFERRED), and that the depot's own file is what section 1.1 says (lab).
+- Risks left: Mono's version handling (VERIFIED on desktop Mono; only the Android build of it is left to the lab), and that the depot's own file is what section 1.1 says (lab).
 
 ## 6. Lab (comment on #19)
 
