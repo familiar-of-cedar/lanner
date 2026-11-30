@@ -203,3 +203,20 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - **The suite needs a "has teeth" run for every fix**: I built the old probe and the old proxy source into scratch copies and ran the new tests
   against them (old probe: `FindOrCreateUserInterface x4`; old proxy: 4 failures: trickle, stuck shutdown twice, client object). That is how the
   claim "the test fails without the fix" is backed, not by reading the test.
+
+## 2026-11-30, integration squad (direct/lab7)
+
+- **The engine process is not the process with the container.** The first idea for starting the proxy from the host was "call the guest agent from
+  `DirectEngineActivity`". The engine runs in `:direct`, a separate process; `AgentGuest`/`SessionState.running` only exist in the main process.
+  The start therefore lives in `DirectLaunchActivity` (main process) and the stop is a watcher there that polls for the `:direct` process, not an
+  `onDestroy` hook. Found by reading the manifest before writing code; would have shipped as a `NO_ACTIVE_SESSION` at the first run.
+- **The save guard's "nothing to watch" is a silent pass.** `DirectEngineActivity.startSaveGuard` logs a warning and returns when the user folder
+  does not exist, which with `abort` and a mistyped `DROIDDECK_DIRECT_USER_DIR=<copy>` means an unguarded run that the lab believes is guarded.
+  The host now refuses that combination before launch (`DirectEngine.saveGuardProblem`). Also the host created and scanned `plan.userDir` (the real tree)
+  for mods even when `direct_env` pointed the engine at a copy; it now uses the effective folder.
+- **No SDK on this box, so host Kotlin cannot be compiled locally**: `./gradlew` stops at "SDK location not found", and the engine workflow's `host`
+  job (after a ~1.5 h engine build, with cancel-in-progress per branch) is the first compile. Every host edit has to be right in one push; I reviewed the
+  new Kotlin by hand and kept the testable logic free of `org.json` (plain JVM unit tests do not have it) for that reason.
+- **Docs-only pushes do not retrigger the engine build** (path filter), which is what lets the run ids go into the docs afterwards; the "head" of the
+  engine run is the last code commit, not the docs commit on top.
+- **TemporaryFolder.newFolder twice with the same name fails**: a `plan()` helper called three times in one test. One `val` per test.
