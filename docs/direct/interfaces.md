@@ -175,3 +175,23 @@ waits for the `chat.comb.lanner:direct` process to appear and to end and runs `-
 - `tools/native-engine/inputtest/`: a scene, a virtual pad and an analysis that show, for any Godot 4.5.1
   binary, which frame answers a press; D1 can run it on the Android build with a real pad or `adb shell input`.
 - The lab matrix for the current path (lab request "where the 3-4 frames of input delay go").
+
+## Engine memory, textures and diagnostics (squad engine-mem; docs/direct/engine-mem-1.md)
+
+- **ASTC overlay pack.** `<files>/direct/tex/<appid>/astc-<key>.pck` (+ `.json`), built by `tools/direct/tex/direct_texpack.py build` on the owner's desktop
+  or in the phone's rootfs, never published. `<key>` = first 16 hex digits of the SHA-256 of the game pack's directory (`direct_texpack.py key`,
+  `DirectTex.packKey`: the two must agree, tests on both sides hold the same fixture). The host mounts it only under that name
+  (`DROIDDECK_DIRECT_OVERLAY_PACKS`), so a game update turns it off by itself. `DROIDDECK_DIRECT_TEX=off` ignores it. Anything else that wants a file
+  of the game's pack replaced without writing to it can use `DROIDDECK_DIRECT_OVERLAY_PACKS` too (`:` separated, later packs win).
+- **Stall dump.** `<files>/direct/logs/stall.txt` and logcat tag `DirectStall`, written by the engine when no frame finishes for
+  `DROIDDECK_DIRECT_STALL_DUMP` seconds (host default 10). Name it with `tools/direct/engine/symbolize_stall.py` and the engine artifact's `godot.syms`.
+  The dump signals every thread once (a free real-time signal, chosen at start; interrupted calls restart).
+- **Timeline.** `direct: timeline: +<s> <mark> | <counters>` lines in `godot.log` (host default on). Other squads can add a mark with
+  `direct_diag::mark("...")` or a counter scope with `direct_diag::Scope` (`core/direct_diag.h` in the patched tree).
+- **Render caches.** `DROIDDECK_DIRECT_RENDER_CACHE_DIR` (host default `<files>/direct/cache/<appid>/render`): the engine's `shader_cache/` and
+  `vulkan/pipelines.*.cache`. Direct no longer writes either into `user://`.
+- **Engine patches added** (each its own file under `tools/direct/engine/patches/`): `direct_diag.py` (+ `../src/direct_diag.{h,cpp}`),
+  `direct_tex.py`, `direct_overlay_packs.py`, `direct_load_pump.py`, `direct_render_cache_dir.py`. They touch `main/main.cpp` (marks, frame tick),
+  `core/io/resource_loader.cpp`, `core/config/project_settings.cpp`, `servers/rendering/rendering_device.cpp`,
+  `servers/rendering/renderer_rd/renderer_compositor_rd.{h,cpp}`, `servers/rendering/renderer_rd/storage_rd/texture_storage.cpp` and
+  `scene/resources/compressed_texture.cpp`; a patch from another squad with an anchor in the same lines needs a look when the branches meet.

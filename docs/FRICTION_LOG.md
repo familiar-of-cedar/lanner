@@ -220,3 +220,26 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - **Docs-only pushes do not retrigger the engine build** (path filter), which is what lets the run ids go into the docs afterwards; the "head" of the
   engine run is the last code commit, not the docs commit on top.
 - **TemporaryFolder.newFolder twice with the same name fails**: a `plan()` helper called three times in one test. One `val` per test.
+
+## Engine memory squad (direct/engine-mem, off-phone)
+
+- **Lab 7's own cause for the launch time was wrong and cost the brief a priority**: "probably much of it is the texture expansion" came from the last
+  log lines being conversions. Counting them per phase (25 to 29 of 220 before the menu) took one pass over the logcat; the 10 s logo phase was
+  visible as ten `Project FPS: 60` lines with nothing between them.
+- **The godot.log pulls are capped at 262144 bytes**, so they hold only the tail; the logcat's `godot` tag lines are the complete record.
+- **`DROIDDECK_NATIVE_LOG_TIME` does nothing on Android** (the patch wraps the stdout logger only); the host sets it and the logs have no prefix.
+- **The shared engine work folder** (`output/direct/engine`) belongs to whoever builds last: `build.sh` resets the checkout. A second squad building the
+  engine needs its own `DIRECT_WORK` (a local clone of the checkout plus a symlink to the SCons cache works; first link 75 s).
+- **`scons` is not on PATH**; it lives in `output/direct/engine/venv/bin/scons` (`DIRECT_SCONS=`). `build.sh` pipes SCons through `tail`, so the
+  compile error is cut off unless `DIRECT_TAIL` is large.
+- **The proof runner's headless sway segfaults on this box today** ("failed to create display"); `xvfb-run` with lavapipe works for the same runs.
+- **`timeout -s KILL` on `xvfb-run` kills the wrapper, not the engine**: three engines kept running at the game's Steam dialog until killed by pid.
+- **A sleep in a test is cut short by the watchdog's signal** (`usleep` returns early): the dump test failed until its waits looped on the clock.
+- **Mesa's llvmpipe threads block every signal**, so a dump waited 300 ms for each of 16 of them and was still running when a 5 s stall ended; the
+  dump now reads `SigBlk` first. The Mali driver's threads may do the same on the phone.
+- **This desktop's lavapipe cannot sample ASTC**, so "ASTC stays compressed on the GPU" cannot be shown here; the desktop test proves the file path, not the memory.
+- **Gradle here needs JDK 17 and the SDK path** (`JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 ANDROID_HOME=~/Android/Sdk`, `local.properties`, the
+  MaliBridge submodule); with them the Direct unit tests run locally in 90 s, which is worth doing before a push that starts a two-hour build.
+- **Godot 4.5.1 has no ASTC 6x6 image format** (4x4 and 8x8 only), which removes the middle option without an engine patch.
+- **61 % of the game's textures are lossless WebP**, RGBA8 on every platform: the BC fix covers half of the texture bytes, and "1244 of 3555 converted" in
+  the container experiment was this, not a threshold.
