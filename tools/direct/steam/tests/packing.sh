@@ -86,7 +86,9 @@ deliver() {  # folder label: returns the exit code of packtest deliver (0 clean,
     pp=$!
     i=0; while [ ! -S "$d/s" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
     rc=0
-    LANNER_STEAM_SOCKET="$d/s" $pt deliver --dir "$1" --layout "$out/layout.json" --control "$d/control" > "$d/out.txt" 2>&1 || rc=$?
+    # every callback struct is delivered here, GameOverlayActivated_t too, which the shim keeps from a game by default
+    # (docs/direct/input-2.md): this test is about layouts, so it asks for that one to be passed on
+    LANNER_STEAM_SOCKET="$d/s" LANNER_STEAM_OVERLAY_NOTICES=pass $pt deliver --dir "$1" --layout "$out/layout.json" --control "$d/control" > "$d/out.txt" 2>&1 || rc=$?
     grep -v '^lanner-steam' "$d/out.txt" | sed "s/^/$2: /"
     wait $pp 2>/dev/null || true
     [ "$rc" != 2 ] || { tail -5 "$d/proxy.log"; }
