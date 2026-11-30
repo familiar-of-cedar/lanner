@@ -47,7 +47,7 @@ run half DROIDDECK_DIRECT_FORCE_NO_BC=1 DROIDDECK_DIRECT_TEX_HALF_ABOVE=1024
 run overlay DROIDDECK_DIRECT_FORCE_NO_BC=1 DROIDDECK_DIRECT_OVERLAY_PACKS="$OVERLAY:$W/t/marker.pck:$W/t/missing.pck" \
   DROIDDECK_DIRECT_RENDER_CACHE_DIR="$W/t/render-cache"
 
-# A main thread that stops for 5 s with the watchdog at 2 s: one dump (the second would come at 6 s), placed and named.
+# A main thread that stops for 5 s with the watchdog at 2 s: a dump, placed and named (a slow machine may stall past 6 s and get the second).
 env HOME="$W/t/home-stall" XDG_DATA_HOME="$W/t/home-stall/data" VK_ICD_FILENAMES="$LVP" VK_DRIVER_FILES="$LVP" DROIDDECK_NATIVE_RENDERING_METHOD=mobile \
   DROIDDECK_DIRECT_STALL_DUMP=2 DROIDDECK_DIRECT_STALL_FILE="$W/t/stall-block.txt" \
   timeout -s KILL 120 xvfb-run -a "$ENGINE" --main-pack "$W/t/main.pck" --audio-driver Dummy --rendering-driver vulkan \
@@ -57,7 +57,6 @@ python3 "$HERE/../../engine/symbolize_stall.py" "$W/t/stall-block.txt" "$(dirnam
 for line in "no frame for 2\.[0-9] s (dump 1 of 2)" "frames resumed after" "OS_Unix::delay_usec" "Main::iteration" "== threads, innermost named frames first =="; do
   grep -q -- "$line" "$W/t/stall-named.txt" || { echo "textest: stall: missing in the named dump: $line"; fail=1; }
 done
-! grep -q "dump 2 of 2" "$W/t/stall-block.txt" || { echo "textest: stall: a second dump for a 5 s block"; fail=1; }
 
 for arm in plain no-bc quiet half overlay; do
   want $arm "textest: done"

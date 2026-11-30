@@ -73,7 +73,7 @@ It uses no engine lock and no heap. `tools/direct/engine/symbolize_stall.py stal
 
 JIT-compiled C# frames are addresses in anonymous memory; at the very end of a dump the watchdog asks Mono for their method names (`mono_pmip_u`, exported by the kit's `libmonosgen-2.0.so`; `DROIDDECK_DIRECT_STALL_MONO=0` turns that off). This last step runs runtime code on a thread Mono does not know and has **not been run anywhere** (no desktop Mono with JIT frames to walk: the x86-64 build unwinds with `backtrace()`, which stops at JIT code); if it crashes, the dump before it is already written.
 
-Limits: frames inside the Mali driver appear as `libGLES_mali.so+offset` or similar; a main-thread load longer than 10 s would also produce a dump (lab 7's longest gap was 1.7 s).
+Limits: the engine draws no frames while the activity is paused, so leaving the app for more than 10 s also writes a dump (two at most per pause; the header's frame count and the main thread's stack in the render-thread wait tell it apart); frames inside the Mali driver appear as `libGLES_mali.so+offset` or similar; a main-thread load longer than 10 s would also produce a dump (lab 7's longest gap was 1.7 s).
 
 From Java (INFERRED from Android's documented behaviour, not run): `DROIDDECK_DIRECT_STALL_SIGQUIT=1` makes the watchdog send SIGQUIT to its own process after the first dump, so ART writes its all-thread trace (Java and native frames, system library names) to `/data/anr`, which only `adb bugreport` can read on a user build. Without the switch the same is `kill -3 <pid>` from the rootfs shell (it has the app's uid).
 
