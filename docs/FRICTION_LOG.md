@@ -35,3 +35,12 @@ Things that cost time or fought the tools while working. Newest last.
   Capture without a tag filter (`-b all -v epoch`) and grep afterwards.
 - The `:direct` process runs `App.onCreate`, which logs a `RootSpawner: Address already in use` stack trace (the main
   process owns the socket). Harmless but looks like a failure in the log.
+- `am force-stop chat.comb.lanner:direct` does nothing (it takes a package); the next `am start` then just resumes the old
+  engine, so every later arm silently measured the first one. Found because the logcat of the later arms had no
+  `DirectEngine: starting` line. Quit the engine through the dialog (two A presses) or force-stop the whole package.
+- `godot.log` under `files/direct/logs/` is appended across launches, so a per-arm read needs the file removed first.
+- The dialog's first controller press only reveals the focus glyph; the second one presses Quit. A 30 ms `input tap` on the pad's A did
+  not register, a 300 ms `input swipe x y x y 300` did.
+- `dumpsys SurfaceFlinger --list` prints layer states, not names; the layer to give `--latency` is
+  `e0c9db SurfaceView[...DirectEngineActivity](BLAST)#N` from the plain `dumpsys SurfaceFlinger` output (with the hex prefix).
+- `direct_env` entries are separated by `;` or newline, not spaces (a space-separated pair set one variable to a long value).
