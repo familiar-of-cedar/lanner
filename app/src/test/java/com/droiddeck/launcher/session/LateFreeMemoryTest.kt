@@ -62,6 +62,8 @@ class LateFreeMemoryTest {
         assertEquals("the launch ran the step (kill_background+balloon)",
             LateFreeMemory.refusal(true, true, true, ran("kill_background+balloon", 95_000), 100_000))
         assertNull(LateFreeMemory.refusal(true, true, true, ran("kill_background+balloon", 20_000), 100_000))
+        assertNull(LateFreeMemory.refusal(true, true, true, ran("kill_background+balloon", 95_000, FreeMemory.SESSION_START), 100_000))
+        assertNull(LateFreeMemory.refusal(true, true, true, ran("kill_background+balloon", 95_000, FreeMemory.GAME_LATE), 100_000))
     }
 
     @Test fun aQuietLaunchWaitsTheSettlingTimeThenRunsTheStepOnceAndRecordsIt() {

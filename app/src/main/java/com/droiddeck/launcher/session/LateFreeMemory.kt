@@ -48,7 +48,8 @@ internal object LateFreeMemory {
         !lateOn -> "off"
         !freeMemoryOn -> "free-memory is off"
         !native -> "not the native engine"
-        launchStep != null && launchStep.method != "none" && launchStep.at >= armedAt - LAUNCH_STEP_WINDOW_MS ->
+        launchStep != null && launchStep.reason == FreeMemory.GAME_EXEC && launchStep.method != "none" &&
+            launchStep.at >= armedAt - LAUNCH_STEP_WINDOW_MS ->
             "the launch ran the step (${launchStep.method})"
         else -> null
     }
