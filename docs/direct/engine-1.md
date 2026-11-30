@@ -17,6 +17,9 @@ Interfaces for D2 (AOT), D3 (Steamworks proxy) and D4 (input): `docs/direct/inte
 | Host activity in Lanner | written, compiles against the aar, unit tests pass, merges into the APK (no duplicate classes, one `libc++_shared.so`) | `:app:compileDebugKotlin`, `:app:checkDebugDuplicateClasses`, `:app:mergeDebugNativeLibs`, `DirectComposeTest` 9/9, `ExperimentsTest` 12/12 |
 | Desktop proof (same source + patches, linux-x86_64) | boots the game's pack to its own "Steam Error!" dialog without Steam | milestone 2 on #14, screenshots under `output/direct/engine/proof/` (outside the repo) |
 | Android emulator (x86_64) | engine builds for x86_64 (`check_so` ok); the emulator itself was not usable here | "Emulator result" below |
+| Steamworks.NET (Linux build) in the APK | wired (integration squad): asset + licence + recorded sha256, host copies and checks it | "Steamworks.NET asset" below; `DirectManagedTest` 9/9 |
+| `direct/steam-packing` (D3's fix A) | merged into this branch (fast-forward) | CI: see "Integration state" below |
+| D4's input patch in the Android library | merged on branch `direct/integration` and compiled by CI | "Integration state" below |
 | On the phone | nothing yet (phone unreachable during this work) | lab request below |
 
 ## Build (deliverable 1)
@@ -134,6 +137,72 @@ The game is found through `steamapps/appmanifest_2868840.acf` (`installdir`). Di
 `<files>/direct/logs/godot.log`. Saves are shared with the container path on purpose (same files); the two must
 not run at once (not yet enforced: risk 6).
 
+## Steamworks.NET asset (integration)
+
+The packing decision (`docs/direct/steam-2.md`, fix A) needs Steamworks.NET 2024.8.0's **Linux** managed build in the
+launch folder, with the shim as `libsteam_api.so`. Decided: it ships in the APK, not as a first-launch download.
+
+| Step | Where | What |
+|---|---|---|
+| fetch | `tools/direct/steam/fetch-steamworks-net.sh OUT` | release zip pinned by sha256 `08094d13...f758c`; extracts only `linux-x64/Steamworks.NET.dll`, `windows-x64/Steamworks.NET.dll` (a test input, not shipped), `LICENSE.txt`; pins the Linux DLL too (`7ea3fb92edce2b606f9f8695483e1c20270470a63af3aed1b30a20a1be9fcbfc`); writes `steamworks-net.json` (release tag, both sha256) |
+| build | `app/build.gradle`, `-PdirectSteamworksNetDir=OUT`, **required whenever `-PdirectEngineAar` is given** | re-hashes the DLL against `steamworks-net.json` (a mismatch fails the build), adds `assets/direct/managed/{Steamworks.NET.dll, Steamworks.NET.LICENSE.txt, managed.json}` and bakes `BuildConfig.DIRECT_STEAMWORKS_NET_RELEASE` / `_SHA256`; **a plain build gets none of it** (both fields empty, no asset; CI asserts both) |
+| launch | `DirectManaged.install` (from `DirectLaunchActivity`) | copies the asset to `<files>/direct/managed/<appid>/Steamworks.NET.dll` (+ the licence beside it) before composing, replacing whatever is there; hashes while copying and refuses (nothing left behind) if the bytes are not the recorded sha256, if the APK lacks the asset or the licence, or if the build recorded no sha256 |
+| compose | `DirectCompose.compose(..., managed=...)` (existing `managed=` option) | the copy replaces the game's own assembly of that name; refused if the game has none |
+| check | `DirectManaged.verify` | after composing: the copy has the recorded sha256, and the launch folder's `Steamworks.NET.dll` is byte-for-byte what the composer makes of that file (the release is an x86-64 IL image, so the composer relabels its machine field as for every game assembly; the check recomputes that, so a swapped or half-written file is caught); the existing "assembly binds `lib<name>.so`" check stays |
+
+Notices: `docs/third-party/steamworks-net/{NOTICE,LICENSE}` (the repository has no in-app licence screen; `docs/third-party/`
+is where notices live), and the licence text travels beside the DLL in the APK and in `<files>`. Not game code; the file
+itself is not in git.
+
+Tests: `DirectManagedTest` (9: sha256, install copies assembly and licence, replaces a stale file, leaves a matching one
+alone, refuses a wrong asset and leaves nothing, refuses a missing asset / licence / unrecorded hash, verify accepts the
+composed pinned file through a real `DirectCompose`, verify refuses a changed copy / changed launch folder / missing files,
+verify refuses the depot's own Windows assembly when the override did not happen), with `DirectComposeTest` 12/12 and
+`ExperimentsTest` 12/12 unchanged. CI (`host` job) also builds with and without the properties and checks the merged
+assets.
+
+## Does Mono accept the swapped Steamworks.NET (integration, closes steam-2's INFERRED point)
+
+Question: the game's `sts2.dll` references `Steamworks.NET, Version=1.0.0.0` (the game's own build is 1.0.0.0, with
+`SteamworksNETVersion` 20.2.0); the release we put in its place is 2024.8.0.0, unsigned. Does Mono's loader refuse it?
+
+- **VERIFIED, source (dotnet/runtime v9.0.0 and v9.0.23, `src/mono/mono/mini/monovm.c`, `src/mono/mono/metadata/assembly.c`):**
+  the CoreCLR-compatible hosting layer (`monovm_initialize` / `coreclr_initialize`) resolves a reference through
+  `mono_core_preload_hook`, which finds the file by **simple name** in the trusted-platform-assembly list and loads it with
+  `mono_assembly_candidate_predicate_sn_same_name` = `mono_assembly_check_name_match`: names equal (case-sensitive),
+  culture equal, **public key token ignored** (`MONO_ANAME_EQ_IGNORE_PUBKEY`), and the candidate is rejected only if the
+  **wanted version is greater than the candidate's** (`assembly_names_compare_versions(wanted, candidate) > 0`). Here
+  wanted 1.0.0.0 <= candidate 2024.8.0.0, so it loads; `mono_loader_set_strict_assembly_name_check(TRUE)` (set by monovm)
+  does not change that, it only turns off the legacy "any version" fallback. No config switch is needed.
+- **VERIFIED, run (desktop Mono, the last Mono runtime pack published for linux-x64, 9.0.0-preview.7, the same line and same
+  loader code as Android's 9.0.23):** the game's real `sts2.dll` (Linux depot v0.114.0, read in place) on the Direct desktop
+  engine in the network-less sandbox of `proof/run.sh`, launch folder from `compose.py --managed
+  <release linux-x64/Steamworks.NET.dll> --native <local test shim that only ever says "Steam is not running">:libsteam_api.so`
+  (folder's `Steamworks.NET.dll` sha256 `7ea3fb92...bfcbfc`, `replaced: Steamworks.NET.dll`). The game booted past
+  loading, ran `SteamInitializer` through the swapped assembly (`SteamAPI_IsSteamRunning`, `SteamInternal_SteamAPI_Init`
+  reached the library by the Linux build's `steam_api` name, got `k_ESteamAPIInitResult_NoSteamClient` back) and showed its
+  own Steam error path. No `FileLoadException`, no `BadImageFormatException`. (The one `csharp_interop_is_main_thread`
+  EntryPointNotFound line in that log also appears in the earlier proof logs and is unrelated.)
+- **INFERRED:** Android's `libmonosgen-2.0.so` 9.0.23 behaves like the desktop one (same source, same hosting entry
+  points; the binary itself is not runnable here). The lab's first boot confirms it: godot.log shows the game's Steam
+  init messages, not a `Could not load file or assembly 'Steamworks.NET, Version=1.0.0.0'`.
+- **Limit to remember:** the rule is one-way. If a future game update references a **higher** version than 2024.8.0.0, the
+  loader will refuse this assembly (`FileLoadException`); `steam-2.md`'s re-check (`refs`, constant diff) on every game
+  update catches it, and the fix is the matching Steamworks.NET release.
+
+## Integration state
+
+| Branch | Commit | CI run | Result |
+|---|---|---|---|
+| `direct/steam-packing` | `1ea0a05e9` | 46362435017 (Direct engine build), 46362435069 (Direct Steam shim and proxy) | see the end-of-work note in the issue; the Steam run is green |
+| `direct/engine` (= steam-packing fast-forwarded + the asset wiring) | see `git log` | see the end-of-work note in the issue | |
+| `direct/integration` (= `direct/engine` + `direct/input`) | see `git log` | see the end-of-work note in the issue | compiles the Android library with D4's `input_same_frame.py` |
+
+`direct/integration` exists because `direct/input` is not part of `direct/engine`: merging it raised conflicts in
+`Experiments.kt`, `ExperimentsTest.kt`, `droiddeck-game-env`, `docs/FRICTION_LOG.md` and `docs/direct/interfaces.md`, all
+resolved by keeping both sides (both experiments `direct-engine` and `input-same-frame`, in that order, in the constant, the
+switch list, the order list, the test's map and the guest's `EXPERIMENTS` tuple; both squads' docs sections).
+
 ## Frame pacing (deliverable 3)
 
 What 4.5.1 does on Android today, with the game's pack (desktop project settings, so Godot's Android defaults):
@@ -218,6 +287,9 @@ P=chat.comb.lanner   # or the local suffix of the build
 adb shell getconf PAGE_SIZE
 adb shell am start -n $P/com.droiddeck.launcher.direct.DirectLaunchActivity \
     --es direct_app_id 2868840 --ez direct_allow_no_steam true
+adb logcat -d -s DirectLaunch | grep -i "steamworks\|launch folder"
+adb shell run-as $P ls -la files/direct/managed/2868840      # Steamworks.NET.dll (+ licence), copied by the app: nothing to push
+adb shell run-as $P sha256sum files/direct/managed/2868840/Steamworks.NET.dll   # 7ea3fb92edce2b606f9f8695483e1c20270470a63af3aed1b30a20a1be9fcbfc
 adb logcat -d -s DirectLaunch DirectEngine DirectPad godot GodotActivity mono monodroid | tail -200
 adb shell run-as $P cat files/direct/logs/godot.log | head -100
 adb shell run-as $P ls -la files/direct/launch/2868840/dotnet | head
@@ -233,7 +305,8 @@ loaded`; the game's "Steam Error!" dialog on screen, and the on-screen pad's A p
 repeat with `--es direct_env "DROIDDECK_DIRECT_SWAPPY=off"` and `--es direct_args "--max-fps 60"`. If `run-as`
 is not available (release build), read the same through the app's existing log share.
 
-Once D3's shim is installed at `files/direct/native/2868840/libsteam_api64.so`: the same launch without
+Once D3's shim is installed at `files/direct/native/2868840/libsteam_api.so` (the Linux Steamworks.NET binds `steam_api`;
+`libsteam_api64.so` goes with the depot's Windows assembly and is only good for a first look): the same launch without
 `direct_allow_no_steam`, to the main menu, then the bench fight with the pacing A/B above.
 
 ## Emulator result

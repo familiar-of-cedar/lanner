@@ -53,8 +53,12 @@ started with `DROIDDECK_DIRECT_DOTNET_DIR` pointing there. It holds:
   Windows depot's Steamworks.NET.dll (imports `steam_api64`) packs callback structs to 8 bytes, which Valve's Linux
   library and the shim do not, so callbacks with 64-bit members (leaderboard upload, multiplayer connection state,
   lobby creation, workshop item installed) are misread. Direct therefore composes with Steamworks.NET 2024.8.0's Linux
-  build (imports `steam_api`, packs to 4): put it in `<files>/direct/managed/<appid>/Steamworks.NET.dll` (the composer
-  replaces the game's own copy with it) and install the shim as `libsteam_api.so`. The launch activity refuses to start
+  build (imports `steam_api`, packs to 4). **That file now ships in the Lanner APK** (Direct builds only, as
+  `assets/direct/managed/Steamworks.NET.dll` + `Steamworks.NET.LICENSE.txt` + `managed.json`, MIT, third party): at every
+  launch `DirectManaged` copies it to `<files>/direct/managed/<appid>/Steamworks.NET.dll` (replacing any file there), the
+  composer replaces the game's own copy with it, and the host refuses to start unless the copy and the composed assembly
+  match the sha256 the build recorded (`BuildConfig.DIRECT_STEAMWORKS_NET_SHA256`; release 2024.8.0). Nothing to push for
+  the assembly; D3's part is the shim, installed as `libsteam_api.so`. The launch activity refuses to start
   when the composed assembly binds a name for which the native folder has no `lib<name>.so`.
 - **Where:** `<files>/direct/native/<appid>/libsteam_api.so` (Slay the Spire 2: `<files>/direct/native/2868840/`;
   `libsteam_api64.so` is still accepted, for the depot's own Windows assembly, which is only good for a first look at the

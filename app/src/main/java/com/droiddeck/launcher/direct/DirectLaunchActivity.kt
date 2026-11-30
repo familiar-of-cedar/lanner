@@ -66,10 +66,11 @@ class DirectLaunchActivity : Activity() {
             DirectManaged.verify(plan.paths.managed, File(plan.paths.dotnet, DirectManaged.ASSEMBLY), pinned)
                 ?.let { throw IllegalStateException(it) }
             val binds = DirectCompose.steamBinding(File(plan.paths.dotnet, "Steamworks.NET.dll"))
-            if (binds != null && natives.none { it.second == "lib$binds.so" }) {
+            // With no Steam library at all (direct_allow_no_steam, to see the game's own Steam error dialog) there is nothing to pair.
+            if (binds != null && natives.isNotEmpty() && natives.none { it.second == "lib$binds.so" }) {
                 throw IllegalStateException("The game's Steamworks.NET.dll binds $binds but ${plan.paths.native} has no lib$binds.so " +
                     "(${natives.joinToString { it.second }.ifEmpty { "no libraries" }}). The shim's name must follow the assembly; " +
-                    "the Windows depot's copy also packs callbacks to 8 bytes, so put the Linux Steamworks.NET.dll in ${plan.paths.managed} (docs/direct/steam-2.md).")
+                    "Direct composes with the Linux Steamworks.NET (binds steam_api), so the shim is installed as libsteam_api.so (docs/direct/steam-2.md).")
             }
             Log.i(TAG, "launch folder: ${report.line()} in ${(System.nanoTime() - started) / 1_000_000} ms")
             val extraArgs = intent.getStringExtra(DirectEngine.EXTRA_ARGS).orEmpty().split(' ').filter { it.isNotBlank() }
