@@ -120,7 +120,7 @@ object DirectEngine {
         listOf("--main-pack", plan.game.pack.absolutePath, "--rendering-driver", "vulkan", "--print-fps") + extra
 
     /** Process environment the engine reads at start; set before the engine library is initialised. */
-    fun environment(plan: Plan.Ready, extra: Map<String, String> = emptyMap()): Map<String, String> = linkedMapOf(
+    fun environment(plan: Plan.Ready, extra: Map<String, String> = emptyMap()): Map<String, String> = (linkedMapOf(
         "DROIDDECK_DIRECT" to "1",
         "DROIDDECK_DIRECT_DOTNET_DIR" to plan.paths.dotnet.absolutePath,
         "DROIDDECK_DIRECT_USER_DIR" to plan.userDir.absolutePath,
@@ -132,12 +132,47 @@ object DirectEngine {
         "DROIDDECK_NATIVE_INPUT_FLUSH" to "process",
         "SteamAppId" to plan.game.appId,
         "SteamGameId" to plan.game.appId,
-    ) + extra
+    ) + extra).let(::withCensus)
 
     internal fun parseEnv(text: String?): Map<String, String> = text.orEmpty().split('\n', ';').mapNotNull { line ->
         val eq = line.indexOf('=')
         if (eq <= 0) null else line.substring(0, eq).trim() to line.substring(eq + 1).trim()
     }.toMap()
+
+    const val ENV_MONO_AOT_MODE = "DROIDDECK_DIRECT_MONO_AOT_MODE"
+    const val ENV_MONO_OPTIONS = "DROIDDECK_DIRECT_MONO_OPTIONS"
+    /** Debug switch: Mono's AOT census log (`AOT: FOUND method` / `AOT NOT FOUND`) on, which the runtime writes to logcat. */
+    const val ENV_MONO_CENSUS = "DROIDDECK_DIRECT_MONO_CENSUS"
+
+    /** The Mono AOT mode asked for (MonoAotMode number): null = JIT only, no images; 1 = images with JIT fallback; 3 = full AOT. */
+    class AotMode(val mode: Int?)
+
+    /**
+     * `DROIDDECK_DIRECT_MONO_AOT_MODE`: unset or empty = JIT only (the images are not even linked into the launch folder),
+     * `1` = normal AOT (an image where there is one, JIT for the rest), `3` = full AOT (no JIT; needs full images, and the
+     * engine calls mono_jit_set_aot_mode(3) before the runtime's first call, tools/direct/engine/patches/direct_dotnet_dir.py).
+     * Anything else is refused: hybrid (2) crashed in squad D2b's probe, 5/8 (interpreter) do not compile for this game.
+     */
+    fun aotMode(env: Map<String, String>): AotMode {
+        val raw = env[ENV_MONO_AOT_MODE]?.trim().orEmpty()
+        if (raw.isEmpty() || raw == "0") return AotMode(null)
+        val n = raw.toIntOrNull()
+        if (n == 1 || n == 3) return AotMode(n)
+        throw IllegalArgumentException("$ENV_MONO_AOT_MODE=$raw is not supported: use 1 (normal AOT) or 3 (full AOT), or leave it unset for JIT only (hybrid crashes, docs/direct/aot-2.md)")
+    }
+
+    /** The folder of `<Assembly>.dll.so` images to link into the launch folder for [mode], or null (JIT only). Full AOT without images is refused: it cannot run. */
+    fun aotImages(mode: AotMode, aotDir: File): File? {
+        val m = mode.mode ?: return null
+        val has = aotDir.listFiles { f -> f.isFile && f.name.endsWith(".dll.so") }.orEmpty().isNotEmpty()
+        if (!has && m == 3) throw IllegalStateException("Full AOT (mode 3) needs the images in $aotDir; there are none (JIT is off in that mode)")
+        return aotDir.takeIf { has }
+    }
+
+    /** The census switch expands to Mono's logger variables (read from the environment by the runtime itself, which logs to logcat on Android). */
+    internal fun withCensus(env: Map<String, String>): Map<String, String> =
+        if (env[ENV_MONO_CENSUS]?.let { it == "1" || it == "true" } == true)
+            env + mapOf("MONO_LOG_LEVEL" to "debug", "MONO_LOG_MASK" to "aot") else env
 
     /** The intent that starts the host activity, or null when this build has no engine or the switch is off. */
     fun launchIntent(context: Context, appId: String): Intent? {

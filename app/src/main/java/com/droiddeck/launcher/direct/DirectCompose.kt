@@ -210,8 +210,26 @@ object DirectCompose {
             append("# Lanner Direct: handed to the .NET runtime at start (DirectCompose)\n")
             for ((k, v) in props.toSortedMap()) append(k).append('=').append(v).append('\n')
         })
+        writeManifest(out, kitNames, replaced)
         stamp.writeText(mark)
         return Report(assembly, kitFiles.size, taken, patched, mixed, images, natives.map { it.second }, reused = false, replaced = replaced)
+    }
+
+    const val MANIFEST = "direct-assemblies.json"
+
+    /**
+     * `direct-assemblies.json` in the launch folder: every managed assembly the runtime will load, with its sha256 and where it
+     * came from (`kit`: Direct's runtime pack and the stock GodotSharp.dll, which always win over the game's files of the same
+     * name; `override`: a `managed=` replacement such as the Linux Steamworks.NET; `game`: the game's own, made portable). Ahead-of-time
+     * images are only valid for byte-identical inputs, so the AOT tool (tools/direct/aot/mono_aot.py) compiles against exactly this list.
+     */
+    internal fun writeManifest(out: File, kitNames: Set<String>, replaced: List<String>) {
+        val replacedLow = replaced.map { it.lowercase() }.toSet()
+        val rows = out.listFiles { f -> f.isFile && f.name.lowercase().endsWith(".dll") }.orEmpty().sortedBy { it.name }.joinToString(",\n") { f ->
+            val src = when { f.name.lowercase() in replacedLow -> "override"; f.name.lowercase() in kitNames -> "kit"; else -> "game" }
+            """    {"name": "${f.name}", "sha256": "${DirectManaged.sha256(f)}", "size": ${f.length()}, "source": "$src"}"""
+        }
+        File(out, MANIFEST).writeText("{\n  \"format\": 1,\n  \"assemblies\": [\n$rows\n  ]\n}\n")
     }
 
     /** `runtimeOptions.configProperties` of a runtimeconfig.json, as strings; no JSON library so this stays plain JVM. */

@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
 import android.widget.TextView
+import android.widget.Toast
 import com.droiddeck.launcher.BuildConfig
 import java.io.File
 import java.util.zip.ZipInputStream
@@ -61,8 +62,12 @@ class DirectLaunchActivity : Activity() {
             val pinned = DirectManaged.Pinned(BuildConfig.DIRECT_STEAMWORKS_NET_RELEASE, BuildConfig.DIRECT_STEAMWORKS_NET_SHA256)
             DirectManaged.install({ assets.open(it) }, plan.paths.managed, pinned)
             val managed = plan.paths.managed.listFiles { f -> f.isFile && f.name.endsWith(".dll") }.orEmpty().map { it to it.name }
+            val extraEnv = DirectEngine.parseEnv(intent.getStringExtra(DirectEngine.EXTRA_ENV))
+            // Images are linked in only when an AOT mode was asked for (unset = JIT only); a bad mode or full AOT without images is refused.
+            val aotMode = DirectEngine.aotMode(extraEnv)
+            val aot = DirectEngine.aotImages(aotMode, plan.paths.aot)
             val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
-                aot = plan.paths.aot.takeIf { it.isDirectory }, natives = natives, managed = managed)
+                aot = aot, natives = natives, managed = managed)
             DirectManaged.verify(plan.paths.managed, File(plan.paths.dotnet, DirectManaged.ASSEMBLY), pinned)
                 ?.let { throw IllegalStateException(it) }
             val binds = DirectCompose.steamBinding(File(plan.paths.dotnet, "Steamworks.NET.dll"))
@@ -76,7 +81,14 @@ class DirectLaunchActivity : Activity() {
             val extraArgs = intent.getStringExtra(DirectEngine.EXTRA_ARGS).orEmpty().split(' ').filter { it.isNotBlank() }
             val log = File(plan.paths.logs, "godot.log")
             val args = DirectEngine.commandLine(plan, listOf("--log-file", log.absolutePath) + extraArgs)
-            val env = DirectEngine.environment(plan, DirectEngine.parseEnv(intent.getStringExtra(DirectEngine.EXTRA_ENV)))
+            val env = DirectEngine.environment(plan, extraEnv)
+            val library = plan.game.installDir.parentFile?.parentFile?.parentFile  // <library>/steamapps/common/<installdir>
+            val mods = DirectMods.find(plan.game.installDir, plan.userDir, library, plan.game.appId)
+            if (mods.isNotEmpty()) {
+                // #23: presence only, nothing is read or copied.
+                Log.w(TAG, "mods found (${mods.joinToString { it.path }}); ${DirectMods.WARNING} ${DirectMods.ISSUE}")
+                runOnUiThread { Toast.makeText(this, DirectMods.WARNING, Toast.LENGTH_LONG).show() }
+            }
             Log.i(TAG, "engine arguments: ${args.size}; environment: ${env.keys.joinToString(" ")}; user folder ${plan.userDir}")
             val engine = Intent().setComponent(ComponentName(packageName, DirectEngine.ACTIVITY))
                 .putExtra(EXTRA_COMMAND_LINE_PARAMS, args.toTypedArray())
