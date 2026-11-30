@@ -1,0 +1,16 @@
+; Render-check harness: one script, run unchanged under the stock engine with the game's own Spine extension
+; (the reference) and under our patched engine with the stand-in. No renderer is pinned here: run.py passes
+; --rendering-method / --rendering-driver.
+config_version=5
+
+[application]
+config/name="render-check"
+run/main_scene="res://rc.tscn"
+run/max_fps=0
+
+[display]
+window/size/viewport_width=512
+window/size/viewport_height=512
+
+[rendering]
+renderer/rendering_method="mobile"
