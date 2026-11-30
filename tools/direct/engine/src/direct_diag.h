@@ -9,6 +9,8 @@
 //                                           and stacks, again after three times as long, and a line when frames resume
 //   DROIDDECK_DIRECT_STALL_FILE=<path>      the dump is appended here as well as written to stderr and logcat
 //                                           (tag DirectStall)
+//   DROIDDECK_DIRECT_STALL_MONO=0           do not ask Mono (mono_pmip_u) for the names of the JIT-compiled frames at the
+//                                           end of a dump
 //   DROIDDECK_DIRECT_STALL_SIGQUIT=1        Android: after the first dump, SIGQUIT to this process, so the runtime
 //                                           writes its own all-thread trace (Java frames too) for a bug report
 #pragma once

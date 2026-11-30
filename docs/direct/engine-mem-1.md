@@ -71,7 +71,9 @@ GDScript only; the game's C# preloader and scenes cannot be run without Steam, s
 
 It uses no engine lock and no heap. `tools/direct/engine/symbolize_stall.py stall.txt godot.syms` adds function names for the stripped engine library and prints one line per thread. Tested: `tests/diag_test.cpp` (15 checks), and in `tools/direct/tex/tests/run_textest.sh` against the real engine binary (a main thread blocked 5 s: one dump, `OS_Unix::delay_usec` under `Main::iteration` after naming). It also caught a real start-up hang during this work: the engine sitting in `OS_LinuxBSD::alert` under `GDMono::initialize` (my launch folder was missing).
 
-Limits: JIT-compiled C# frames appear as addresses in anonymous memory (no names); frames inside the Mali driver appear as `libGLES_mali.so+offset` or similar; a main-thread load longer than 10 s would also produce a dump (lab 7's longest gap was 1.7 s).
+JIT-compiled C# frames are addresses in anonymous memory; at the very end of a dump the watchdog asks Mono for their method names (`mono_pmip_u`, exported by the kit's `libmonosgen-2.0.so`; `DROIDDECK_DIRECT_STALL_MONO=0` turns that off). This last step runs runtime code on a thread Mono does not know and has **not been run anywhere** (no desktop Mono with JIT frames to walk: the x86-64 build unwinds with `backtrace()`, which stops at JIT code); if it crashes, the dump before it is already written.
+
+Limits: frames inside the Mali driver appear as `libGLES_mali.so+offset` or similar; a main-thread load longer than 10 s would also produce a dump (lab 7's longest gap was 1.7 s).
 
 From Java (INFERRED from Android's documented behaviour, not run): `DROIDDECK_DIRECT_STALL_SIGQUIT=1` makes the watchdog send SIGQUIT to its own process after the first dump, so ART writes its all-thread trace (Java and native frames, system library names) to `/data/anr`, which only `adb bugreport` can read on a user build. Without the switch the same is `kill -3 <pid>` from the rootfs shell (it has the app's uid).
 
@@ -167,6 +169,7 @@ From Java (INFERRED from Android's documented behaviour, not run): `DROIDDECK_DI
 | `DROIDDECK_DIRECT_STALL_DUMP` | `10` | seconds without a frame before the dump; `0` off |
 | `DROIDDECK_DIRECT_STALL_FILE` | `<files>/direct/logs/stall.txt` | appended |
 | `DROIDDECK_DIRECT_STALL_SIGQUIT` | unset | `1`: SIGQUIT to itself after the first dump |
+| `DROIDDECK_DIRECT_STALL_MONO` | unset (on) | `0`: no managed names at the end of a dump |
 | `DROIDDECK_DIRECT_TIMELINE` | `1` | `0` off; a number = seconds of per-second lines |
 | `DROIDDECK_DIRECT_TEX` | unset (`auto`) | `off`: do not mount an overlay |
 | `DROIDDECK_DIRECT_OVERLAY_PACKS` | set by the host when an overlay matches | packs mounted over the game's, `:` separated |
@@ -202,6 +205,4 @@ Base: the lab 7 state (shim, proxy and launcher unchanged: this branch does not 
 
 | | |
 |---|---|
-| code head | 0179948ba |
-| Direct engine build | run 46457447216 (state recorded in the issue comment) |
-| Build APK | recorded in the issue comment once the engine run is green |
+| Direct engine build | the run on the last code commit of this branch; id, result and the APK run are in the issue #14 comment and in `docs/direct/engine-mem-build.md` |

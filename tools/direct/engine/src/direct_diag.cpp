@@ -293,8 +293,11 @@ bool blocks_signal(pid_t p_tid, int p_signal) {
 struct Place {
 	uintptr_t pc;
 	uintptr_t rel;
+	bool in_file;
 	char module[56];
 };
+char mono_path[300];
+bool stall_mono = true;
 constexpr int MAX_PLACES = 4096;
 Place places[MAX_PLACES];
 int place_count = 0;
@@ -313,6 +316,7 @@ void place_addresses(int p_threads) {
 				places[place_count].pc = dumps[t].pc[i];
 				places[place_count].rel = dumps[t].pc[i];
 				places[place_count].module[0] = 0;
+				places[place_count].in_file = false;
 				place_count++;
 			}
 		}
@@ -351,6 +355,9 @@ void place_addresses(int p_threads) {
 			int path_at = 0;
 			if (sscanf(line, "%llx-%llx %7s %llx %*s %*s %n", &start, &end, perms, &offset, &path_at) >= 4) {
 				const char *path = path_at ? line + path_at : "";
+				if (!mono_path[0] && strstr(path, "/libmonosgen-2.0.so")) {
+					snprintf(mono_path, sizeof(mono_path), "%s", path);
+				}
 				// A library mapped straight out of an APK shares its path with its neighbours: its ELF header starts it.
 				uintptr_t head = 0;
 				const bool elf = perms[0] == 'r' && safe_read_works.load(std::memory_order_relaxed) && read_words(uintptr_t(start), &head, 1, 0) && (head & 0xffffffffu) == 0x464c457fu;
@@ -363,7 +370,9 @@ void place_addresses(int p_threads) {
 						const char *base = strrchr(path, '/');
 						base = base ? base + 1 : path;
 						snprintf(places[k].module, sizeof(places[k].module), "%s", *base ? base : "[anon]");
-						places[k].rel = places[k].pc - (*path == '/' ? group_base : uintptr_t(start));
+						// Anonymous memory (JIT code) keeps its address: offsets would collide between regions.
+						places[k].rel = *path == '/' ? places[k].pc - group_base : places[k].pc;
+						places[k].in_file = *path == '/';
 					}
 				}
 			}
@@ -474,6 +483,28 @@ void dump(const char *p_why) {
 		if (places[k].module[0] && dladdr(reinterpret_cast<void *>(places[k].pc), &info) && info.dli_sname) {
 			out("direct: stall: name %s+0x%llx = %s+0x%llx", places[k].module, (unsigned long long)places[k].rel, info.dli_sname,
 					(unsigned long long)(places[k].pc - uintptr_t(info.dli_saddr)));
+		}
+	}
+	// Mono's own lookup for code it compiled (frames in anonymous memory). After everything else: it runs runtime code
+	// on this thread, and only once the runtime is up. mono_pmip_u, not mono_pmip: the latter enters a GC-unsafe region,
+	// which aborts on a thread the runtime does not know.
+	if (stall_mono && mono_path[0]) {
+		void *mono = dlopen(mono_path, RTLD_NOW | RTLD_NOLOAD);
+		void *(*root_domain)() = mono ? reinterpret_cast<void *(*)()>(dlsym(mono, "mono_get_root_domain")) : nullptr;
+		char *(*pmip)(void *) = mono ? reinterpret_cast<char *(*)(void *)>(dlsym(mono, "mono_pmip_u")) : nullptr;
+		if (root_domain && pmip && root_domain()) {
+			out("direct: stall: managed names follow (mono_pmip_u)");
+			for (int k = 0; k < place_count; k++) {
+				if (places[k].in_file || !places[k].module[0]) {
+					continue;
+				}
+				const char *name = pmip(reinterpret_cast<void *>(places[k].pc));
+				if (name) {
+					out("direct: stall: name %s+0x%llx = %s", places[k].module, (unsigned long long)places[k].rel, name);
+				}
+			}
+		} else {
+			out("direct: stall: no managed names (%s)", !mono ? "the runtime library could not be reopened" : (!pmip || !root_domain ? "no mono_pmip_u in it" : "the runtime is not up yet"));
 		}
 	}
 	out("direct: stall: end of dump");
@@ -611,6 +642,8 @@ void start_from_env(void (*p_sink)(const char *)) {
 		snprintf(stall_file, sizeof(stall_file), "%s", f ? f : "");
 		const char *q = getenv("DROIDDECK_DIRECT_STALL_SIGQUIT");
 		stall_sigquit = q && q[0] == '1';
+		const char *m = getenv("DROIDDECK_DIRECT_STALL_MONO");
+		stall_mono = !(m && m[0] == '0');
 	}
 	if (!timeline && !stall_on()) {
 		return;
