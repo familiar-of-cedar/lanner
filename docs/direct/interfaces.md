@@ -103,10 +103,14 @@ started with `DROIDDECK_DIRECT_DOTNET_DIR` pointing there. It holds:
 - **I1 (done when D4's branch is merged):** `apply_patches.sh` applies `tools/native-engine/patches/input_same_frame.py`
   whenever it exists, and the host sets `DROIDDECK_NATIVE_INPUT_FLUSH=process`.
 - **I3 (done):** the pad's name is `Lanner on-screen pad (Xbox 360 layout)`.
-- **I6/I7 (switches present, defaults not yet changed):** `DROIDDECK_DIRECT_SWAPPY=off|0|1|2`,
-  `DROIDDECK_DIRECT_SWAPCHAIN_IMAGES`, `DROIDDECK_DIRECT_FRAME_QUEUE`; each logs `direct: ...` once. Default stays
-  Godot's until the lab A/B (engine-1.md, frame pacing).
-- **Open:** I4 (timestamp side channel in the engine), I5 (`VK_GOOGLE_display_timing`), I8 (Choreographer phase
+- **I6/I7 (switches present; the pacing squad changed the default, docs/direct/pacing-1.md):** `DROIDDECK_DIRECT_SWAPPY=off|0|1|2`,
+  `DROIDDECK_DIRECT_SWAPCHAIN_IMAGES`, `DROIDDECK_DIRECT_FRAME_QUEUE`; each logs `direct: ...` once. With a frame target (the host default) Swappy is `off`
+  (the host sets it; `direct_env` wins) because Swappy's swap interval is reset to the refresh period at every swapchain creation and its refresh period is
+  the app's render rate, pacing-1.md 1.3. The cap's sleep is still at the end of the iteration, now phase-locked to the refresh grid when the display
+  refreshes at least twice as fast as the target (`DROIDDECK_DIRECT_PACER=auto`).
+- **I8 (first step, pacing squad, off by default in effect until the lab):** `DROIDDECK_DIRECT_PACER=auto|vsync|sleep`: an `AChoreographer` thread learns the refresh grid
+  (frame-timeline deadlines on Android 13+, vsync times before) and the frame start is phase-locked to it; not yet measured on a phone.
+- **Open:** I4 (timestamp side channel in the engine; the frame log gives present-call times, not input ages), I5 (`VK_GOOGLE_display_timing`), I8 (Choreographer phase
   lock), I9 (unbuffered dispatch on Godot's view), I10 (focus) are not built yet.
 
 ## Input (D4)
@@ -175,3 +179,17 @@ waits for the `chat.comb.lanner:direct` process to appear and to end and runs `-
 - `tools/native-engine/inputtest/`: a scene, a virtual pad and an analysis that show, for any Godot 4.5.1
   binary, which frame answers a press; D1 can run it on the Android build with a real pad or `adb shell input`.
 - The lab matrix for the current path (lab request "where the 3-4 frames of input delay go").
+
+## Frame target, display requests, thermal governor, frame log (pacing squad)
+
+Background and evidence: `docs/direct/pacing-1.md`. Contract between the host (Kotlin, `app/.../direct/DirectPacing.kt`, `app/src/direct/.../DirectPacingHost.kt`) and the engine
+(`tools/direct/engine/patches/direct_pacing_target.py`, `direct_framelog.py`, sources in `tools/direct/engine/pacing/`).
+
+| Direction | Interface | Notes |
+|---|---|---|
+| host to engine, at launch | environment `DROIDDECK_DIRECT_FPS_TARGET=<n>` (0 = none), `..._FPS_CLAMP=force\|min\|off`, `..._PACER`, `..._PACER_MARGIN_US`, `..._SWAPPY`, `..._SWAPPY_INTERVAL=target`, `..._ADPF`, `..._FRAMELOG=<folder>`, `..._FRAMELOG_FRAMES`, `..._FRAMELOG_SIGNAL` | `DirectLaunchActivity` resolves the user's `direct_env` and the power state with `DirectPacing.launch`; user-set keys stay theirs, `FPS_TARGET` is always the number |
+| host to engine, at run time | JNI `com.droiddeck.launcher.direct.DirectPacingNative.nativeSetTarget(int)` and `nativeFlushFrameLog()`, exported from `libgodot_android.so` (in `direct_pacing.cpp`: a member of a static library nothing references is not linked) | `check_so.sh` checks both exports. The main loop applies a new target at its next frame (limiter, Swappy interval); the display requests are the host's |
+| host internal | `DROIDDECK_DIRECT_FPS_PROFILE=auto\|performance\|battery\|fixed\|off`, `..._PERFORMANCE_FPS`, `..._BATTERY_FPS` | set by the launcher for the activity; `fixed` carries its rate in `FPS_TARGET` |
+| engine to host | `Engine.MaxFps` reads back the target (the game sees the override); logcat/`godot.log` lines `direct: frame pacing: ...`, `direct: frame target now N fps ...`, `direct: vsync pacer on/off ...`, `direct: frame log on (<folder>)` | |
+| host to lab | `<files>/direct/logs/pacing.txt` (every target decision and display request, epoch ms + elapsedRealtime), `<files>/direct/logs/frames/<stamp>/{frames.csv,iterations.csv}` | `frames.csv` is the bench's shape; `tools/direct/engine/framelog_report.py` reads both |
+| for D4 (input) | the frame log's present times and the iteration begin/work-end times are on `CLOCK_MONOTONIC`, the clock of `DirectPad.onEvent`'s `monotonicNs` | the starting point for I4's `flush` and `present` ages; the display end (I5) is not there |

@@ -89,7 +89,12 @@ class DirectLaunchActivity : Activity() {
             val extraArgs = intent.getStringExtra(DirectEngine.EXTRA_ARGS).orEmpty().split(' ').filter { it.isNotBlank() }
             val log = File(plan.paths.logs, "godot.log")
             val args = DirectEngine.commandLine(plan, listOf("--log-file", log.absolutePath) + extraArgs)
-            val env = DirectEngine.environment(plan, extraEnv)
+            // One place decides the frame target (docs/direct/pacing-1.md): the power state, or a switch; the engine, the display and
+            // the thermal governor follow it. A typo in a pacing switch is refused here, before anything starts.
+            val pacing = DirectPacing.launch(extraEnv, pluggedNow(), plan.paths.logs,
+                java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()))
+            Log.i(TAG, "pacing: ${DirectPacing.line("at launch", pacing.target, pacing.target, null, pluggedNow())}; profile ${pacing.setting.profile.name.lowercase()}")
+            val env = DirectEngine.environment(plan, extraEnv + pacing.env)
             val library = plan.game.installDir.parentFile?.parentFile?.parentFile  // <library>/steamapps/common/<installdir>
             val mods = DirectMods.find(plan.game.installDir, userDir, library, plan.game.appId)
             if (mods.isNotEmpty()) {
@@ -118,6 +123,11 @@ class DirectLaunchActivity : Activity() {
             runOnUiThread { refuse(e.message ?: e.toString()) }
         }
     }
+
+    /** Whether a charger is attached now (the sticky battery broadcast), the input to the Performance / Battery choice. */
+    private fun pluggedNow(): Boolean = DirectPacing.plugged(
+        registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+            ?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0)
 
     /** Waits for the `:direct` process to appear and then to end, and stops the proxy. The proxy stops by itself when the game quits; this covers a cancel or a crash before the game connected. */
     private fun watchEngineAndStopProxy(env: Map<String, String>) {

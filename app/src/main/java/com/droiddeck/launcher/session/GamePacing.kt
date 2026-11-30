@@ -129,8 +129,9 @@ object GamePacing {
         private val downMs: Long = DOWN_MS,
         private val upMs: Long = UP_MS,
         private val settleMs: Long = SETTLE_MS,
+        steps: List<Int> = STEPS,
     ) {
-        val ladder: List<Int> = (listOf(top) + STEPS.filter { it < top }).distinct()
+        val ladder: List<Int> = (listOf(top) + steps.filter { it < top }).distinct()
         private var index = 0
         private var hotSince = -1L
         private var coolSince = -1L

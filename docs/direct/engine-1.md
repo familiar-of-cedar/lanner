@@ -223,6 +223,9 @@ game) and the community layout; the lab confirms them on a modded install. Test:
 
 ## Frame pacing (deliverable 3)
 
+> Superseded in part by `docs/direct/pacing-1.md` (squad "pacing", branch `direct/pacing`): why the 60 limit paces unevenly, the frame target decided by the host,
+> the display requests, the phase-locked pacer, the thermal governor and the engine frame log. The text below is the original plan.
+
 What 4.5.1 does on Android today, with the game's pack (desktop project settings, so Godot's Android defaults):
 Swappy on, `swappy_mode` 2, which 4.5.1 wires as `SwappyVk_setAutoSwapInterval(false)` +
 `SwappyVk_setAutoPipelineMode(false)`, i.e. a fixed swap interval with Swappy's pipeline mode on (one refresh of
