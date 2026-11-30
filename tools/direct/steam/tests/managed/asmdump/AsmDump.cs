@@ -130,8 +130,9 @@ static class P
     {
         if (a.Length == 2 && a[0] == "dump") { Dump(Asm.Load(a[1])); return 0; }
         if (a.Length == 4 && a[0] == "refs") return Refs(a[1], a[2], a[3]);
+        if (a.Length == 2 && a[0] == "ifaces") return Ifaces(a[1]);
         if (a.Length >= 3 && a[0] == "diff") return Diff(Asm.Load(a[1]), Asm.Load(a[2]));
-        Console.Error.WriteLine("usage: asmdump dump A.dll | asmdump diff A.dll B.dll"); return 2;
+        Console.Error.WriteLine("usage: asmdump dump A.dll | asmdump diff A.dll B.dll | asmdump ifaces A.dll"); return 2;
     }
 
     // refs CONSUMER.dll ASSEMBLYNAME CANDIDATE.dll: every type, method and field the consumer's metadata names in
@@ -183,6 +184,84 @@ static class P
         Console.WriteLine($"  {types} type references, {members} member references into {asmName}; {missing.Count} not satisfied by {Path.GetFileName(candidate)}");
         foreach (var x in missing.Take(40)) Console.WriteLine("  MISSING " + x);
         return missing.Count == 0 ? 0 : 1;
+    }
+
+    // ifaces A.dll: how the assembly obtains each Steam interface. Walks the IL of every method (nothing is run) and,
+    // for every call of a P/Invoke that hands out an interface (the SteamAPI_ISteamClient_GetISteam* accessors,
+    // SteamInternal_FindOrCreate*Interface, SteamInternal_CreateInterface, SteamInternal_ContextInit), prints
+    //   ROUTE <entry point> <version string loaded just before the call, if any> <managed caller>
+    // Used by tests/ifaces.sh to compare the game's binding with what the steam bridge maps (docs/direct/steam-3.md).
+    static int Ifaces(string path)
+    {
+        var ops1 = new Dictionary<byte, System.Reflection.Emit.OpCode>(); var ops2 = new Dictionary<byte, System.Reflection.Emit.OpCode>();
+        foreach (var f in typeof(System.Reflection.Emit.OpCodes).GetFields())
+        {
+            if (f.GetValue(null) is not System.Reflection.Emit.OpCode oc) continue;
+            ushort v = (ushort)oc.Value;
+            if (oc.Size == 1) ops1[(byte)v] = oc; else ops2[(byte)(v & 0xff)] = oc;
+        }
+        using var pe = new PEReader(File.OpenRead(path));
+        var r = pe.GetMetadataReader();
+        // entry point of each P/Invoke method definition
+        var entry = new Dictionary<int, string>();
+        foreach (var th in r.TypeDefinitions)
+            foreach (var mh in r.GetTypeDefinition(th).GetMethods())
+            {
+                var imp = r.GetMethodDefinition(mh).GetImport();
+                if (!imp.Module.IsNil) entry[MetadataTokens.GetToken(mh)] = r.GetString(imp.Name);
+            }
+        bool Wanted(string e) => e.StartsWith("SteamAPI_ISteamClient_GetISteam") || e.StartsWith("SteamInternal_") || e.StartsWith("SteamGameServer_Init") || e == "SteamAPI_GetHSteamPipe" || e == "SteamAPI_GetHSteamUser";
+        var routes = new SortedSet<string>();
+        foreach (var th in r.TypeDefinitions)
+            foreach (var mh in r.GetTypeDefinition(th).GetMethods())
+            {
+                var m = r.GetMethodDefinition(mh);
+                if (m.RelativeVirtualAddress == 0) continue;
+                var il = pe.GetMethodBody(m.RelativeVirtualAddress).GetILBytes();
+                string caller = Names.Full(r, th) + "." + r.GetString(m.Name);
+                string lastStr = null; int i = 0;
+                while (i < il.Length)
+                {
+                    var oc = il[i] == 0xFE ? ops2[il[i + 1]] : ops1[il[i]];
+                    i += oc.Size;
+                    int operand = oc.OperandType switch
+                    {
+                        System.Reflection.Emit.OperandType.InlineNone => 0,
+                        System.Reflection.Emit.OperandType.ShortInlineBrTarget or System.Reflection.Emit.OperandType.ShortInlineI or System.Reflection.Emit.OperandType.ShortInlineVar => 1,
+                        System.Reflection.Emit.OperandType.InlineVar => 2,
+                        System.Reflection.Emit.OperandType.InlineI8 or System.Reflection.Emit.OperandType.InlineR => 8,
+                        System.Reflection.Emit.OperandType.InlineSwitch => 4 + 4 * BitConverter.ToInt32(il, i),
+                        _ => 4,
+                    };
+                    if (oc == System.Reflection.Emit.OpCodes.Ldstr)
+                        lastStr = r.GetUserString(MetadataTokens.UserStringHandle(BitConverter.ToInt32(il, i) & 0xFFFFFF));
+                    else if (oc == System.Reflection.Emit.OpCodes.Call)
+                    {
+                        int tok = BitConverter.ToInt32(il, i);
+                        if (entry.TryGetValue(tok, out var e) && Wanted(e))
+                            routes.Add($"ROUTE {e} {lastStr ?? "-"} {caller}");
+                        else if (caller.Contains("APIContext.Init"))
+                        {
+                            // the managed wrapper SteamClient.GetISteamX(user, pipe, VERSION): the context passes the version
+                            string name = (tok >> 24) == 0x06 ? r.GetString(r.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(tok & 0xFFFFFF)).Name)
+                                        : (tok >> 24) == 0x0A ? r.GetString(r.GetMemberReference(MetadataTokens.MemberReferenceHandle(tok & 0xFFFFFF)).Name) : "";
+                            if (name.StartsWith("GetISteam")) routes.Add($"ROUTE SteamAPI_ISteamClient_{name} {lastStr ?? "-"} {caller}");
+                        }
+                    }
+                    i += operand;
+                }
+            }
+        // a consumer assembly (the game's own): members it names in Steamworks.NET that hand out interfaces
+        var np2 = new Names { R = r };
+        foreach (var h in r.MemberReferences)
+        {
+            var m = r.GetMemberReference(h);
+            string name = r.GetString(m.Name);
+            if (m.Parent.Kind != HandleKind.TypeReference || !(name.StartsWith("GetISteam") || name.StartsWith("SteamInternal_") || name == "CreateInterface" || name.Contains("FindOrCreate"))) continue;
+            routes.Add($"EXTREF {np2.GetTypeFromReference(r, (TypeReferenceHandle)m.Parent, 0)}.{name}");
+        }
+        foreach (var x in routes) Console.WriteLine(x);
+        return 0;
     }
 
     static void Dump(Asm x)

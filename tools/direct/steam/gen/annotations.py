@@ -75,3 +75,82 @@ SPECIAL = {
     "SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel": "message objects are copied out and released on the proxy",
     "SteamAPI_SteamNetworkingMessage_t_Release": "frees the shim's own copy of a received message",
 }
+
+
+# ---- what the shim does itself, and why (docs/direct/steam-3.md) ---------------------------------------------
+
+# Answered in the game process, never sent to Steam. Every entry is about a capability of THIS process (the one
+# that has no Steam overlay, because the overlay hooks a process's renderer and the game's renderer is an
+# Android process nothing can hook), not about the account: nothing here touches ownership, licences, DLC, tickets,
+# auth, stats, achievements, cloud or rich presence. function -> (C++ value returned, or None for void; reason).
+# Adding a line here is a deliberate act: tests/test_main.cpp keeps the same list and fails on a difference.
+OVERLAY = "the Steam overlay cannot exist in this process (it hooks the game's own renderer, and the renderer is an Android process)"
+LOCAL_ANSWERS = {
+    "SteamAPI_ISteamUtils_IsOverlayEnabled": ("false", OVERLAY),
+    "SteamAPI_ISteamUtils_BOverlayNeedsPresent": ("false", OVERLAY),
+    "SteamAPI_ISteamUtils_SetOverlayNotificationPosition": (None, OVERLAY),
+    "SteamAPI_ISteamUtils_SetOverlayNotificationInset": (None, OVERLAY),
+    "SteamAPI_ISteamFriends_ActivateGameOverlay": (None, OVERLAY),
+    "SteamAPI_ISteamFriends_ActivateGameOverlayToUser": (None, OVERLAY),
+    "SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage": (None, OVERLAY),
+    "SteamAPI_ISteamFriends_ActivateGameOverlayToStore": (None, OVERLAY),
+    "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog": (None, OVERLAY),
+    "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialogConnectString": (None, OVERLAY),
+    "SteamAPI_ISteamFriends_ActivateGameOverlayRemotePlayTogetherInviteDialog": (None, OVERLAY),
+    # the on-screen keyboards are drawn by the overlay of the process that asks
+    "SteamAPI_ISteamUtils_ShowGamepadTextInput": ("false", "Steam's gamepad keyboard is an overlay panel of the calling process"),
+    "SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput": ("false", "Steam's floating keyboard is an overlay panel of the calling process"),
+    "SteamAPI_ISteamUtils_DismissGamepadTextInput": ("false", "no Steam keyboard can be showing in this process"),
+    "SteamAPI_ISteamUtils_DismissFloatingGamepadTextInput": ("false", "no Steam keyboard can be showing in this process"),
+}
+
+# Calls whose answer cannot change for a while, kept in the shim (src/shim_core.cpp, cache_*). name -> slot.
+# Why each is correct is in docs/direct/steam-3.md; the invalidation (new init, shutdown, lost proxy) is in the shim.
+CACHED = {
+    "SteamAPI_IsSteamRunning": "kCacheIsSteamRunning",
+    "SteamAPI_GetHSteamPipe": "kCacheHSteamPipe",
+}
+
+# Paths. Steam answers with, and the game hands Steam, paths as the container sees them; the game process is an Android
+# process that sees the same files under another prefix. The shim translates (src/paths.h).
+#   PATH_IN: strings the game gives Steam that name a file or folder in the game's world: android -> container
+#   PATH_OUT: buffers Steam fills with a path: container -> android (in place, truncated like Steam does if too long)
+#   PATH_RET: functions returning a path: container -> android
+# What is NOT here and why is in docs/direct/steam-3.md (remote-storage file names are names in Steam's cloud, not paths).
+PATH_IN = {
+    ("SteamAPI_ISteamInput_SetInputActionManifestFilePath", "pchInputActionManifestAbsolutePath"),
+    ("SteamAPI_ISteamScreenshots_AddScreenshotToLibrary", "pchFilename"),
+    ("SteamAPI_ISteamScreenshots_AddScreenshotToLibrary", "pchThumbnailFilename"),
+    ("SteamAPI_ISteamScreenshots_AddVRScreenshotToLibrary", "pchFilename"),
+    ("SteamAPI_ISteamScreenshots_AddVRScreenshotToLibrary", "pchVRFilename"),
+    ("SteamAPI_ISteamRemoteStorage_UGCDownloadToLocation", "pchLocation"),
+    ("SteamAPI_ISteamUGC_SetItemContent", "pszContentFolder"),
+    ("SteamAPI_ISteamUGC_SetItemPreview", "pszPreviewFile"),
+    ("SteamAPI_ISteamUGC_AddItemPreviewFile", "pszPreviewFile"),
+    ("SteamAPI_ISteamUGC_UpdateItemPreviewFile", "pszPreviewFile"),
+    ("SteamAPI_ISteamUGC_BInitWorkshopForGameServer", "pszFolder"),
+}
+PATH_OUT = {
+    ("SteamAPI_ISteamUGC_GetItemInstallInfo", "pchFolder"),
+    ("SteamAPI_ISteamApps_GetAppInstallDir", "pchFolder"),
+    ("SteamAPI_ISteamUser_GetUserDataFolder", "pchBuffer"),
+}
+PATH_RET = {
+    "SteamAPI_ISteamInput_GetGlyphPNGForActionOrigin",
+    "SteamAPI_ISteamInput_GetGlyphSVGForActionOrigin",
+    "SteamAPI_ISteamInput_GetGlyphForActionOrigin_Legacy",
+    "SteamAPI_ISteamInput_GetGlyphForXboxOrigin",
+    "SteamAPI_ISteamController_GetGlyphForActionOrigin",
+    "SteamAPI_ISteamController_GetGlyphForXboxOrigin",
+    "SteamAPI_GetSteamInstallPath",
+}
+
+# SDK skew: the library the proxy loads (1.65) takes arguments the game's SDK (1.60) does not have. The proxy passes
+# them with the value that keeps the old meaning, so the library never reads an undefined register.
+# function -> [(C type, name, C++ value, why)]
+TRAILING_ARGS = {
+    "SteamAPI_ISteamUGC_GetNumSubscribedItems": [("bool", "bIncludeLocallyDisabled", "false",
+                                                  "false is the 1.65 header's default (items the user switched off in Steam are not listed), i.e. what a 1.65 build of the game gets unless it asks otherwise")],
+    "SteamAPI_ISteamUGC_GetSubscribedItems": [("bool", "bIncludeLocallyDisabled", "false",
+                                               "as GetNumSubscribedItems: the same list, counted the same way")],
+}

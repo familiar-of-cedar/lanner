@@ -69,6 +69,12 @@ jobs:
           export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
           sh tools/direct/steam/tests/packing.sh out "$RUNNER_TEMP/swnet" | tee out/host/packing-output.txt
           { echo '```'; grep -E '^(ok|FAIL|packing)|deliver:|layout:' out/host/packing-output.txt | grep -v '^before:   '; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Interfaces - how Steamworks.NET fetches each one, and that the bridge and the proxy keep every flat call on the right vtable slot (docs/direct/steam-3.md)
+        run: |
+          set -o pipefail
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+          GAME_SDK_DIR="$RUNNER_TEMP/sdk-game" sh tools/direct/steam/tests/ifaces.sh out "$RUNNER_TEMP/sdk-lib" "$RUNNER_TEMP/swnet" | tee out/host/ifaces-output.txt
+          { echo '```'; tail -3 out/host/ifaces-output.txt | cut -c1-400; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Valve's real library behind the proxy, no Steam client
         run: |
           set -eu
@@ -96,6 +102,7 @@ jobs:
             out/host/test-report.json
             out/host/test-output.txt
             out/host/packing-output.txt
+            out/host/ifaces-output.txt
             out/layout.json
             out/managed/asmdump/
             out/swnet/linux-x64/Steamworks.NET.dll
@@ -103,6 +110,7 @@ jobs:
             out/host/libsteam_api.so
             out/host/lanner-steam-proxy
             out/host/steam-init-probe
+            out/host/lanner-steam-run
             out/android-arm64/libsteam_api.so
             out/android-arm64/steam-init-probe
           if-no-files-found: warn

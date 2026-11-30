@@ -5,13 +5,16 @@
 //   lanner-steam-proxy --socket PATH --lib /path/to/libsteam_api.so [--wait-ms N]
 //
 // It exits when the game's anchor connection closes (after SteamAPI_Shutdown if the game did not call it), so
-// Steam sees the game end; with status 3 if no game connected within --wait-ms (default 120000), 2 if the
-// library could not be loaded.
+// Steam sees the game end; with status 3 if no game connected within --wait-ms (default 120000, counted from
+// start, whatever else connects meanwhile), 2 if the library could not be loaded, 1 if it cannot listen. Whatever
+// Steam is doing, it is gone LANNER_STEAM_SHUTDOWN_GRACE_MS (default 10000) after it decided to exit.
+// Run it through lanner-steam-run, which reaps it and ties it to the engine process (docs/direct/steam-3.md).
 #include "steam/steam_api.h"
 #include "steam/steam_gameserver.h"
 #include "steam/steam_api_flat.h"
 
 #include <atomic>
+#include <memory>
 #include <cerrno>
 #include <csignal>
 #include <cstdarg>
@@ -20,6 +23,7 @@
 #include <shared_mutex>
 #include <string>
 #include <thread>
+#include <time.h>
 #include <unordered_set>
 
 #include <dlfcn.h>
@@ -124,8 +128,29 @@ void shutdown_steam_locked()
     g_handles.clear();
 }
 
+int64_t now_ms()
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
 [[noreturn]] void finish(int code, const char *why)
 {
+    // Steam's shutdown, or a library call another thread is stuck in (the lock below), must not keep this process,
+    // which Steam counts as the running game, alive: after the grace period it goes anyway.
+    long grace = 10000;
+    if (const char *e = getenv("LANNER_STEAM_SHUTDOWN_GRACE_MS"); e && *e)
+        grace = atol(e);
+    std::string sock = g_socket;
+    std::thread([code, grace, sock] {
+        struct timespec ts = {grace / 1000, (grace % 1000) * 1000000L};
+        nanosleep(&ts, nullptr);
+        unlink(sock.c_str());
+        say("Steam did not finish shutting down within %ld ms; exiting anyway", grace);
+        say("exit %d (forced)", code);
+        _exit(code);
+    }).detach();
     {
         std::lock_guard<std::mutex> lk(g_core_mu);
         shutdown_steam_locked();
@@ -252,6 +277,36 @@ void op_pump(Ctx &c)
     memcpy(c.w.b->data() + count_at, &count, 4);
 }
 
+// SteamInternal_CreateInterface("SteamClient0NN"): the game's Steamworks.NET (SDK 1.60) asks for SteamClient021, the
+// library (SDK 1.65) is built for SteamClient023, and the real Steam client serves the version it is asked for. The
+// library's flat ISteamClient functions (SteamAPI_ISteamClient_GetISteamHTTP, ...) call through the vtable of 023, which
+// has two slots fewer after Screenshots (GetISteamGameSearch, GetISteamMusicRemote are gone): on a 021 object seven of the
+// game's init-time fetches (HTTP, Music, HTMLSurface, Inventory, Video, ParentalSettings, Parties) ran the wrong ISteamClient
+// method (lab 6 log: "Missing interface adapter for STEAMMUSIC_INTERFACE_VERSION001 UGC"). So the client handed out is the
+// library's own, SteamClient(), whose layout its flat functions expect; every other interface goes to Valve's function
+// as asked. The interface versions themselves are mapped by the steam bridge, as before. docs/direct/steam-3.md, item 1.
+void op_create_interface(Ctx &c)
+{
+    static const int create_idx = method_index("SteamInternal_CreateInterface"), client_idx = method_index("SteamClient");
+    const char *version = c.r.str();
+    if (c.bad())
+        return;
+    void *create = create_idx >= 0 ? g_fn[create_idx] : nullptr, *client = client_idx >= 0 ? g_fn[client_idx] : nullptr;
+    void *p;
+    if (version && strncmp(version, "SteamClient", 11) == 0 && client) {
+        static std::atomic<bool> said{false};
+        p = reinterpret_cast<void *(*)()>(client)();
+        if (!said.exchange(true))
+            say("%s asked for: serving the library's own ISteamClient (SteamClient()), the version its flat functions are laid out for",
+                version);
+    } else if (create) {
+        p = reinterpret_cast<void *(*)(const char *)>(create)(version);
+    } else {
+        return c.fail(kUnavailable);
+    }
+    c.ret_handle(p);
+}
+
 void op_receive(Ctx &c)
 {
     static const int idx[3] = {method_index("SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection"),
@@ -293,10 +348,49 @@ void op_receive(Ctx &c)
     }
 }
 
+int create_interface_method()
+{
+    static const int idx = method_index("SteamInternal_CreateInterface");
+    return idx;
+}
+
+// What the game's anchor connection looks like to the rest of the process. The thread serving it can be stuck inside
+// a library call (a Steam that does not answer) when the game dies; a second thread watches the same socket for the
+// hang-up, so the proxy still notices the game is gone. Whichever sees it first ends the proxy, once.
+struct AnchorState {
+    std::atomic<bool> gone{false};
+    std::atomic<bool> stop_watching{false};
+};
+
+void anchor_gone(AnchorState &a, const char *how)
+{
+    if (a.gone.exchange(true))
+        return;
+    if (--g_anchors == 0) {
+        say("the game's connection closed (%s)", how);
+        finish(0, "the game disconnected");
+    }
+}
+
+void watch_anchor(int dup_fd, std::shared_ptr<AnchorState> a)
+{
+    while (!a->stop_watching.load()) {
+        struct pollfd p = {dup_fd, POLLRDHUP, 0};  // no POLLIN: requests the serving thread has not read yet do not wake us
+        int n = poll(&p, 1, 250);
+        if (n > 0 && (p.revents & (POLLRDHUP | POLLHUP | POLLERR))) {
+            close(dup_fd);
+            anchor_gone(*a, "hang-up seen while a call may still be running");
+            return;
+        }
+    }
+    close(dup_fd);
+}
+
 void serve(int fd)
 {
     std::vector<uint8_t> req, reply;
-    bool greeted = false, anchor = false;
+    bool greeted = false, anchor = false, watching = false;
+    auto state = std::make_shared<AnchorState>();
     for (;;) {
         ReqHeader h;
         if (!recv_all(fd, reinterpret_cast<uint8_t *>(&h), sizeof h) || h.len > kMaxFrame)
@@ -323,6 +417,8 @@ void serve(int fd)
                 op_pump(c);
             else if (h.method == kOpReceiveMessages)
                 op_receive(c);
+            else if (static_cast<int>(h.method) == create_interface_method())
+                op_create_interface(c);
             else if (h.method < g_count && g_handlers[h.method])
                 g_handlers[h.method](c);
             else
@@ -330,6 +426,12 @@ void serve(int fd)
             if (c.w.bad)
                 c.fail(kBadRequest);
             status = c.status;
+        }
+        if (anchor && !watching) {
+            watching = true;
+            int d = dup(fd);
+            if (d >= 0)
+                std::thread(watch_anchor, d, state).detach();
         }
         if (h.flags & kFlagOneway)
             continue;
@@ -341,8 +443,9 @@ void serve(int fd)
             break;
     }
     close(fd);
-    if (anchor && --g_anchors == 0)
-        finish(0, "the game disconnected");
+    state->stop_watching = true;
+    if (anchor)
+        anchor_gone(*state, "read side");
 }
 
 // This process's uid as SO_PEERCRED reports it. Asked the same way as for a client, so a container that shows
@@ -476,12 +579,15 @@ int main(int argc, char **argv)
         g_socket.c_str(), g_lib.c_str(), g_resolved, g_missing, g_missing ? ": " : "", missing.c_str(),
         app ? app : "(unset)", static_cast<unsigned long long>(g_protocol));
 
+    const int64_t deadline = now_ms() + wait_ms;
     for (;;) {
+        // the wait for a game is one deadline from the start: clients that connect and are not the game do not extend it
+        int64_t left = deadline - now_ms();
         struct pollfd p[2] = {{ls, POLLIN, 0}, {g_wake[0], POLLIN, 0}};
-        int n = poll(p, 2, g_had_anchor.load() ? -1 : static_cast<int>(wait_ms));
+        int n = poll(p, 2, g_had_anchor.load() ? -1 : static_cast<int>(left < 0 ? 0 : left));
         if (n < 0 && errno == EINTR)
             continue;
-        if (n == 0 && !g_had_anchor.load())
+        if (!g_had_anchor.load() && now_ms() >= deadline)
             finish(3, "no game connected in time");
         if (p[1].revents & POLLIN) {
             char b = 0;

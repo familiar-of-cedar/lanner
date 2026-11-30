@@ -44,6 +44,9 @@ build_side() {  # compiler, dir, shim link flags, with tests (1/0)
     compile "$cxx" "$dir" "" "$out/gen/gen_proxy.cpp" "$here/src/proxy_main.cpp" "$out/gen/gen_mock.cpp" \
         "$here/tests/mock_core.cpp" "$out/gen/gen_test.cpp" "$here/tests/test_main.cpp" "$out/gen/gen_layout.cpp"
     $cxx -o "$dir/lanner-steam-proxy" "$dir/obj/gen_proxy.o" "$dir/obj/gen_names.o" "$dir/obj/proxy_main.o" -ldl -pthread
+    # the launcher that starts the proxy in the container, reaps it and ties it to the engine process
+    compile "$cxx" "$dir" "" "$here/src/lanner_steam_run.cpp"
+    $cxx -o "$dir/lanner-steam-run" "$dir/obj/lanner_steam_run.o"
     $cxx -shared -o "$dir/libsteam_api_mock.so" "$dir/obj/gen_mock.o" "$dir/obj/mock_core.o" \
         -Wl,-soname,libsteam_api.so -Wl,-Bsymbolic -Wl,-z,defs -pthread
     $cxx -o "$dir/steam-roundtrip" "$dir/obj/gen_test.o" "$dir/obj/gen_names.o" "$dir/obj/test_main.o" -ldl -pthread

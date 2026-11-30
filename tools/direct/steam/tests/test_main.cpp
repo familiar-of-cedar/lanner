@@ -11,12 +11,14 @@
 #include <atomic>
 #include <cerrno>
 #include <csignal>
+#include <functional>
 #include <map>
 #include <set>
 #include <thread>
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -26,11 +28,13 @@
 
 #include "harness.h"
 #include "mock.h"
+#include "paths.h"
 
 namespace lanner {
 extern const uint64_t g_protocol;
 extern const uint32_t g_count;
 extern const char *const g_names[];
+extern const char *const g_local_why[];
 extern const unsigned char g_kinds[];
 }  // namespace lanner
 namespace mock {
@@ -41,6 +45,10 @@ using lanner::g_count;
 using lanner::g_names;
 
 static std::string g_shim_path, g_mock_path, g_proxy_path, g_dir, g_sock, g_trace, g_events, g_control;
+static std::string g_probe_path, g_run_path;  // steam-init-probe, lanner-steam-run (optional: their tests are skipped without)
+// what the next start_proxy() adds to the proxy's environment and where it writes its log
+static std::vector<std::pair<std::string, std::string>> g_proxy_env;
+static std::string g_proxy_log_name = "proxy.log";
 static void *g_shim, *g_mockh;
 static std::vector<void *> g_shim_fn, g_mock_fn;
 static int g_pass = 0, g_fail = 0;
@@ -179,7 +187,9 @@ static pid_t start_proxy(const std::string &sock, bool no_steam, bool trace, con
             setenv("LANNER_MOCK_TRACE", g_trace.c_str(), 1);
         setenv("LANNER_MOCK_EVENTS", g_events.c_str(), 1);
         setenv("LANNER_MOCK_CONTROL", g_control.c_str(), 1);
-        int log = open((g_dir + "/proxy.log").c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+        for (auto &kv : g_proxy_env)
+            setenv(kv.first.c_str(), kv.second.c_str(), 1);
+        int log = open((g_dir + "/" + g_proxy_log_name).c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
         dup2(log, 2);
         if (wait_ms)
             execl(g_proxy_path.c_str(), "lanner-steam-proxy", "--socket", sock.c_str(), "--lib", g_mock_path.c_str(),
@@ -204,8 +214,10 @@ static pid_t start_proxy(const std::string &sock, bool no_steam, bool trace, con
 
 static uint64_t settle_and_read_trace()
 {
-    static auto running = shim<bool (*)()>("SteamAPI_IsSteamRunning");
-    running();
+    // a synchronous call that is not cached in the shim (IsSteamRunning and GetHSteamPipe are): it comes after every
+    // fire-and-forget call on this connection, and the double records it last
+    static auto barrier = shim<HSteamUser (*)()>("SteamAPI_GetHSteamUser");
+    barrier();
     char line[64] = {0};
     int fd = open(g_trace.c_str(), O_RDONLY);
     if (fd < 0 || pread(fd, line, 33, 0) < 16) {
@@ -679,7 +691,7 @@ static void test_lifecycle()
     pid_t p = start_proxy(sock, false, false);
     pid_t child = fork();
     if (child == 0) {
-        execl("/proc/self/exe", "steam-roundtrip", "--child", g_shim_path.c_str(), sock.c_str(), static_cast<char *>(nullptr));
+        execl("/proc/self/exe", "steam-roundtrip", "--child", "quit", g_shim_path.c_str(), sock.c_str(), static_cast<char *>(nullptr));
         _exit(127);
     }
     int child_status = 0;
@@ -705,6 +717,751 @@ static void test_lifecycle()
     check(code == 3, "lifecycle: a proxy no game connects to exits with status 3", "exit " + std::to_string(code));
     if (code == -1)
         stop_proxy(p, SIGKILL);
+}
+
+
+// ---- more helpers ------------------------------------------------------------------------------------
+
+static std::string read_file(const std::string &path)
+{
+    std::string out;
+    FILE *f = fopen(path.c_str(), "r");
+    char buf[4096];
+    size_t n;
+    while (f && (n = fread(buf, 1, sizeof buf, f)) > 0)
+        out.append(buf, n);
+    if (f)
+        fclose(f);
+    return out;
+}
+
+// "lanner-steam-proxy: census: 8159 SteamAPI_GetHSteamPipe" -> 8159 (0 if the method never appears)
+static long census(const std::string &log, const std::string &method)
+{
+    size_t at = 0;
+    while ((at = log.find("census: ", at)) != std::string::npos) {
+        at += 8;
+        char *end;
+        long n = strtol(log.c_str() + at, &end, 10);
+        if (end != log.c_str() + at && *end == ' ' && log.compare(end - log.c_str() + 1, method.size(), method) == 0 &&
+            (log.size() == end - log.c_str() + 1 + method.size() || log[end - log.c_str() + 1 + method.size()] == '\n'))
+            return n;
+    }
+    return 0;
+}
+
+static bool socket_ready(const std::string &sock)
+{
+    int fd = raw_connect(sock);
+    if (fd < 0)
+        return false;
+    close(fd);
+    return true;
+}
+
+static bool pid_gone(pid_t pid)
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/stat", static_cast<long>(pid));
+    std::string st = read_file(path);
+    if (st.empty())
+        return true;
+    size_t close_paren = st.rfind(')');
+    return close_paren != std::string::npos && st.size() > close_paren + 2 && st[close_paren + 2] == 'Z';
+}
+
+static bool pid_absent(pid_t pid)  // not even a zombie: reaped
+{
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%ld/stat", static_cast<long>(pid));
+    return access(path, F_OK) != 0;
+}
+
+static void reset_proxy_env(const char *log = "proxy.log")
+{
+    g_proxy_env.clear();
+    g_proxy_log_name = log;
+}
+
+// ---- item 1: interfaces fetched the way Steamworks.NET fetches them --------------------------------------
+
+static void test_probe_interfaces()
+{
+    if (g_probe_path.empty())
+        return;
+    g_proxy_env = {{"LANNER_STEAM_CENSUS", "1"}};
+    g_proxy_log_name = "probe-proxy.log";
+    unlink((g_dir + "/probe-proxy.log").c_str());
+    std::string sock = g_dir + "/probe.sock";
+    pid_t proxy = start_proxy(sock, false, false);
+    pid_t child = fork();
+    if (child == 0) {
+        setenv("LANNER_STEAM_SOCKET", sock.c_str(), 1);
+        unsetenv("SteamAppId");
+        int out = open((g_dir + "/probe.out").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        dup2(out, 1);
+        execl(g_probe_path.c_str(), "steam-init-probe", g_shim_path.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    waitpid(child, &st, 0);
+    int code = wait_exit(proxy, 5000);
+    std::string log = read_file(g_dir + "/probe-proxy.log"), out = read_file(g_dir + "/probe.out");
+    long fetched_the_game_way = census(log, "SteamAPI_ISteamClient_GetISteamUtils") +
+                                census(log, "SteamAPI_ISteamClient_GetISteamUser") +
+                                census(log, "SteamAPI_ISteamClient_GetISteamApps") +
+                                census(log, "SteamAPI_ISteamClient_GetISteamRemoteStorage");
+    long wrong = census(log, "SteamInternal_FindOrCreateUserInterface");
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && code == 0 && out.find("GetAppID") != std::string::npos &&
+              census(log, "SteamInternal_CreateInterface") == 1 && fetched_the_game_way == 4 && wrong == 0,
+          "probe: it gets its four interfaces through ISteamClient_GetISteam* off SteamInternal_CreateInterface, as "
+          "Steamworks.NET does, and never through FindOrCreateUserInterface (the lab-6 wrong-slot mistake)",
+          "GetISteam* x" + std::to_string(fetched_the_game_way) + ", FindOrCreateUserInterface x" + std::to_string(wrong) +
+              ", probe exit " + std::to_string(WEXITSTATUS(st)));
+    if (code == -1)
+        stop_proxy(proxy, SIGKILL);
+    reset_proxy_env();
+}
+
+// the client object the game's Steamworks.NET asks for (SteamClient021) is the library's own (SteamClient023 here)
+static void test_client_interface()
+{
+    pid_t p = start_proxy(g_sock, false, false);
+    test_init(true);
+    auto create = shim<void *(*)(const char *)>("SteamInternal_CreateInterface");
+    auto create_m = mockfn<void *(*)(const char *)>("SteamInternal_CreateInterface");
+    auto client_m = mockfn<void *(*)()>("SteamClient");
+    void *c21 = create("SteamClient021"), *c23 = create("SteamClient023"), *utils = create("SteamUtils010");
+    check(c21 && c21 == client_m() && c23 == c21 && c21 != create_m("SteamClient021"),
+          "client: SteamInternal_CreateInterface(\"SteamClient021\") hands the game the library's own ISteamClient (SteamClient()), "
+          "not a 021 object whose slots its flat functions do not match");
+    check(utils && utils == create_m("SteamUtils010"), "client: any other version string goes to the library's CreateInterface as asked");
+    stop_proxy(p);
+}
+
+// ---- item 2: the shim's caches -------------------------------------------------------------------------
+
+static void test_cache()
+{
+    auto running = shim<bool (*)()>("SteamAPI_IsSteamRunning");
+    auto pipe_fn = shim<HSteamPipe (*)()>("SteamAPI_GetHSteamPipe");
+    auto set_cache = shim<void (*)(int, long)>("lanner_steam_set_cache");
+    auto shutdown = shim<void (*)()>("SteamAPI_Shutdown");
+    auto status = shim<int (*)()>("lanner_steam_status");
+    auto run_callbacks = shim<void (*)()>("SteamAPI_RunCallbacks");
+    g_proxy_env = {{"LANNER_STEAM_CENSUS", "1"}};
+    g_proxy_log_name = "cache-proxy.log";
+    unlink((g_dir + "/cache-proxy.log").c_str());
+    pid_t p = start_proxy(g_sock, false, false);
+    set_cache(1, 250);
+    test_init(true);
+    HSteamPipe first_pipe = pipe_fn();
+    int same = 0, truth = 0;
+    for (int i = 0; i < 1000; i++) {
+        same += pipe_fn() == first_pipe;
+        truth += running();
+    }
+    check(same == 1000 && truth == 1000 && first_pipe != 0,
+          "cache: 1000 GetHSteamPipe and IsSteamRunning calls return what Steam answered");
+    nap_ms(320);  // longer than the 250 ms life of an IsSteamRunning answer
+    running();
+    shutdown();
+    test_init(true);  // a new init is a new pipe: the old answer must not be served
+    pipe_fn();
+    for (int i = 0; i < 100; i++) {
+        pipe_fn();
+        running();
+    }
+    // proxy death: the next callback pump notices, and nothing cached outlives the connection
+    nap_ms(10);
+    kill(p, SIGKILL);
+    waitpid(p, nullptr, 0);
+    run_callbacks();
+    bool lost_ok = status() == 2 && !running() && pipe_fn() == 0;
+    check(lost_ok, "cache: after the proxy is gone, a callback pump drops every cached answer (IsSteamRunning false, pipe 0)");
+    // a replacement proxy and a new init: asked again, answered again
+    p = start_proxy(g_sock, false, false);
+    test_init(true);
+    check(status() == 1 && running() && pipe_fn() == first_pipe, "cache: a new proxy and init are asked afresh");
+    stop_proxy(p);
+    std::string log = read_file(g_dir + "/cache-proxy.log");
+    long n_run = census(log, "SteamAPI_IsSteamRunning"), n_pipe = census(log, "SteamAPI_GetHSteamPipe");
+    check(n_run == 1 && n_pipe == 1, "cache: the replacement proxy is asked once for each, not once per call",
+          "IsSteamRunning " + std::to_string(n_run) + ", GetHSteamPipe " + std::to_string(n_pipe) + " round trips");
+    reset_proxy_env();
+}
+
+// the same loop with the caches off and on, for the benchmark and for the invalidation proof by counting
+static void test_cache_counts()
+{
+    auto running = shim<bool (*)()>("SteamAPI_IsSteamRunning");
+    auto pipe_fn = shim<HSteamPipe (*)()>("SteamAPI_GetHSteamPipe");
+    auto set_cache = shim<void (*)(int, long)>("lanner_steam_set_cache");
+    auto shutdown = shim<void (*)()>("SteamAPI_Shutdown");
+    g_proxy_env = {{"LANNER_STEAM_CENSUS", "1"}};
+    g_proxy_log_name = "cache2-proxy.log";
+    unlink((g_dir + "/cache2-proxy.log").c_str());
+    std::string sock = g_dir + "/cache2.sock";
+    pid_t p = start_proxy(g_sock, false, false);
+    set_cache(1, 250);
+    test_init(true);
+    for (int i = 0; i < 1000; i++) {
+        pipe_fn();
+        running();
+    }
+    nap_ms(320);
+    running();
+    shutdown();
+    test_init(true);
+    for (int i = 0; i < 1000; i++) {
+        pipe_fn();
+        running();
+    }
+    set_cache(0, 0);  // off: every call goes to Steam
+    for (int i = 0; i < 50; i++) {
+        pipe_fn();
+        running();
+    }
+    set_cache(1, 250);
+    shutdown();
+    stop_proxy(p);
+    std::string log = read_file(g_dir + "/cache2-proxy.log");
+    long n_run = census(log, "SteamAPI_IsSteamRunning"), n_pipe = census(log, "SteamAPI_GetHSteamPipe");
+    // IsSteamRunning: 1 (first) + 1 (after the TTL) + 1 (after the re-init) + 50 (cache off) = 53
+    // GetHSteamPipe:  1 (first) + 1 (after the re-init) + 50 (cache off) = 52
+    check(n_run == 53 && n_pipe == 52,
+          "cache: exactly one Steam round trip per answer's life: first call, after the 250 ms TTL, after a re-init; "
+          "all 100 calls with the cache off go through",
+          "IsSteamRunning " + std::to_string(n_run) + " (want 53), GetHSteamPipe " + std::to_string(n_pipe) + " (want 52)");
+    reset_proxy_env();
+}
+
+// ---- item 5: what the shim answers itself ----------------------------------------------------------------
+
+static void test_local_answers()
+{
+    // The explicit list. Adding a function to annotations.LOCAL_ANSWERS (or LOCAL_ONLY) without adding it here fails.
+    static const char *expected[] = {
+        "SteamAPI_ISteamFriends_ActivateGameOverlay",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialogConnectString",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayRemotePlayTogetherInviteDialog",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayToStore",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayToUser",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage",
+        "SteamAPI_ISteamUtils_BOverlayNeedsPresent",
+        "SteamAPI_ISteamUtils_DismissFloatingGamepadTextInput",
+        "SteamAPI_ISteamUtils_DismissGamepadTextInput",
+        "SteamAPI_ISteamUtils_IsOverlayEnabled",
+        "SteamAPI_ISteamUtils_SetOverlayNotificationInset",
+        "SteamAPI_ISteamUtils_SetOverlayNotificationPosition",
+        "SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput",
+        "SteamAPI_ISteamUtils_ShowGamepadTextInput",
+        "SteamAPI_UseBreakpadCrashHandler",
+        "SteamAPI_WriteMiniDump",
+    };
+    std::set<std::string> want(std::begin(expected), std::end(expected)), have;
+    for (uint32_t i = 0; i < g_count; i++)
+        if (lanner::g_local_why[i])
+            have.insert(g_names[i]);
+    std::string diff;
+    for (auto &n : have)
+        if (!want.count(n))
+            diff += " unexpected:" + n;
+    for (auto &n : want)
+        if (!have.count(n))
+            diff += " missing:" + n;
+    check(have == want, "local answers: the functions the shim answers itself are exactly the documented list of 17", diff);
+
+    g_proxy_env = {{"LANNER_STEAM_CENSUS", "1"}};
+    g_proxy_log_name = "local-proxy.log";
+    unlink((g_dir + "/local-proxy.log").c_str());
+    pid_t p = start_proxy(g_sock, false, false);
+    void *self = test_init(true);
+    auto overlay = shim<bool (*)(void *)>("SteamAPI_ISteamUtils_IsOverlayEnabled");
+    auto needs = shim<bool (*)(void *)>("SteamAPI_ISteamUtils_BOverlayNeedsPresent");
+    auto page = shim<void (*)(void *, const char *, int)>("SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage");
+    auto invite = shim<void (*)(void *, uint64)>("SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
+    auto keyboard = shim<bool (*)(void *, int, int, int, int, int)>("SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput");
+    auto big = shim<bool (*)(void *)>("SteamAPI_ISteamUtils_IsSteamInBigPictureMode");
+    bool answered = !overlay(self) && !needs(self) && !keyboard(self, 0, 0, 0, 10, 10);
+    page(self, "https://example.invalid/", 0);
+    invite(self, 0x110000100000001ull);
+    big(self);  // a question about the Steam client, not about this process: it is asked
+    stop_proxy(p);
+    std::string log = read_file(g_dir + "/local-proxy.log");
+    long leaked = census(log, "SteamAPI_ISteamUtils_IsOverlayEnabled") + census(log, "SteamAPI_ISteamUtils_BOverlayNeedsPresent") +
+                  census(log, "SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage") +
+                  census(log, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog") +
+                  census(log, "SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput");
+    check(answered && leaked == 0 && census(log, "SteamAPI_ISteamUtils_IsSteamInBigPictureMode") == 1,
+          "local answers: IsOverlayEnabled, BOverlayNeedsPresent and the keyboards say no, the ActivateGameOverlay* calls do "
+          "nothing, none of them reaches Steam; a Steam-client question (Big Picture) still does",
+          "forwarded " + std::to_string(leaked));
+    reset_proxy_env();
+}
+
+// ---- item 4: path translation ------------------------------------------------------------------------
+
+static void test_path_map_logic()
+{
+    lanner::PathMap m;
+    std::vector<std::string> bad;
+    m.configure("/data/user/0/chat.comb.lanner/files/linuxfs/", "/mnt/droiddeck-lib/1=/storage/emulated/0/Games:/mnt/droiddeck-lib/1/sub=/elsewhere:relative=/x:/ok", &bad);
+    std::string out;
+    bool ok = true;
+    auto g2a = [&](const char *in, const char *want) {
+        bool hit = m.to_android(in, &out);
+        if (want ? (!hit || out != want) : hit) {
+            ok = false;
+            printf("     to_android(%s) = %s%s, wanted %s\n", in, hit ? "" : "(no rule) ", out.c_str(), want ? want : "(no rule)");
+        }
+    };
+    auto a2g = [&](const char *in, const char *want) {
+        bool hit = m.to_guest(in, &out);
+        if (want ? (!hit || out != want) : hit) {
+            ok = false;
+            printf("     to_guest(%s) = %s%s, wanted %s\n", in, hit ? "" : "(no rule) ", out.c_str(), want ? want : "(no rule)");
+        }
+    };
+    const char *L = "/data/user/0/chat.comb.lanner/files/linuxfs";
+    g2a("/root/.local/share/Steam", (std::string(L) + "/root/.local/share/Steam").c_str());
+    g2a("/", (std::string(L) + "/").c_str());
+    g2a("/mnt/droiddeck-lib/1/steamapps/common/x", "/storage/emulated/0/Games/steamapps/common/x");
+    g2a("/mnt/droiddeck-lib/1/sub/y", "/elsewhere/y");               // the longer rule wins
+    g2a("/mnt/droiddeck-lib/10/steamapps", (std::string(L) + "/mnt/droiddeck-lib/10/steamapps").c_str());  // not a prefix on a component boundary
+    g2a("relative/path", nullptr);
+    a2g((std::string(L) + "/root/a b/c").c_str(), "/root/a b/c");
+    a2g(L, "/");
+    a2g("/storage/emulated/0/Games/steamapps/z", "/mnt/droiddeck-lib/1/steamapps/z");
+    a2g("/storage/emulated/0/GamesX/z", nullptr);
+    a2g("/data/user/0/chat.comb.lanner/filesX", nullptr);
+    // the round trip for what a container path maps to
+    for (const char *g : {"/root/x", "/mnt/droiddeck-lib/1/a", "/mnt/droiddeck-lib/1/sub/b", "/tmp/lst.sock"}) {
+        std::string a, back;
+        if (!m.to_android(g, &a) || !m.to_guest(a, &back) || back != g) {
+            ok = false;
+            printf("     %s does not survive the round trip (%s -> %s)\n", g, a.c_str(), back.c_str());
+        }
+    }
+    lanner::PathMap none;
+    none.configure(nullptr, nullptr);
+    check(ok && !none.active() && bad.size() == 2 && bad[0] == "relative=/x" && bad[1] == "/ok",
+          "paths: container<->Android translation: longest prefix, component boundaries, round trip, relative and unmapped left alone",
+          std::to_string(bad.size()) + " rules refused");
+}
+
+static void test_path_translation()
+{
+    if (g_probe_path.empty())
+        return;
+    const std::string guest_dir = "/root/.local/share/Steam/steamapps/workshop/content/2868840/3012345";
+    const std::string root = "/data/user/0/chat.comb.lanner/files/linuxfs";
+    g_proxy_env = {{"LANNER_MOCK_PATH", guest_dir}};
+    g_proxy_log_name = "path-proxy.log";
+    unlink((g_dir + "/path-proxy.log").c_str());
+    pid_t p = start_proxy(g_sock, false, true);
+    void *self = test_init(true);
+    auto set_map = shim<void (*)(const char *, const char *)>("lanner_steam_set_path_map");
+    auto install_info = shim<bool (*)(void *, PublishedFileId_t, uint64 *, char *, uint32, uint32 *)>("SteamAPI_ISteamUGC_GetItemInstallInfo");
+    auto app_dir = shim<uint32 (*)(void *, AppId_t, char *, uint32)>("SteamAPI_ISteamApps_GetAppInstallDir");
+    auto data_dir = shim<bool (*)(void *, char *, int)>("SteamAPI_ISteamUser_GetUserDataFolder");
+    auto glyph = shim<const char *(*)(void *, int, uint32)>("SteamAPI_ISteamInput_GetGlyphSVGForActionOrigin");
+    auto install_path = shim<const char *(*)()>("SteamAPI_GetSteamInstallPath");
+    auto manifest = shim<bool (*)(void *, const char *)>("SteamAPI_ISteamInput_SetInputActionManifestFilePath");
+    auto manifest_direct = mockfn<bool (*)(void *, const char *)>("SteamAPI_ISteamInput_SetInputActionManifestFilePath");
+
+    char buf[512];
+    uint64 size = 0;
+    uint32 stamp = 0;
+    // identity with no map configured
+    set_map(nullptr, nullptr);
+    memset(buf, 0, sizeof buf);
+    install_info(self, 1, &size, buf, sizeof buf, &stamp);
+    check(guest_dir == buf, "paths: with no map configured, Steam's path comes back as it is", buf);
+
+    set_map(root.c_str(), "/mnt/droiddeck-lib/1=/storage/emulated/0/Games");
+    memset(buf, 0, sizeof buf);
+    install_info(self, 1, &size, buf, sizeof buf, &stamp);
+    check(root + guest_dir == buf, "paths: GetItemInstallInfo's folder is opened through the Android view", buf);
+    memset(buf, 0, sizeof buf);
+    app_dir(self, 2868840, buf, sizeof buf);
+    bool a = root + guest_dir == buf;
+    memset(buf, 0, sizeof buf);
+    data_dir(self, buf, sizeof buf);
+    bool b = root + guest_dir == buf;
+    const char *g = glyph(self, 1, 0);
+    bool c = g && root + guest_dir == g;
+    const char *ip = install_path();
+    bool d = ip && root + guest_dir == ip;
+    check(a && b && c && d, "paths: GetAppInstallDir, GetUserDataFolder, the Steam Input glyph file and the Steam install path are translated too");
+    char small[20];
+    memset(small, 'x', sizeof small);
+    install_info(self, 1, &size, small, sizeof small, &stamp);
+    check(small[19] == 0 && strlen(small) == 19 && std::string(small) == (root + guest_dir).substr(0, 19),
+          "paths: a buffer too small for the Android path is truncated and terminated, as Steam truncates", small);
+
+    // the other direction: a path the game gives Steam is turned into the container's
+    manifest(self, (root + "/root/.local/share/Steam/steamapps/common/Slay the Spire 2/steam_input_manifest.vdf").c_str());
+    uint64_t sent = settle_and_read_trace();
+    manifest_direct(self, "/root/.local/share/Steam/steamapps/common/Slay the Spire 2/steam_input_manifest.vdf");
+    check(sent != 0 && sent == local_last_hash(),
+          "paths: SetInputActionManifestFilePath(Android path) reaches Steam with the container's path");
+    manifest(self, "/some/other/place/manifest.vdf");
+    sent = settle_and_read_trace();
+    manifest_direct(self, "/some/other/place/manifest.vdf");
+    check(sent != 0 && sent == local_last_hash(), "paths: a path under no mapped root is passed on unchanged");
+
+    set_map(nullptr, nullptr);
+    stop_proxy(p);
+    reset_proxy_env();
+}
+
+// ---- item 3: proxy lifecycle ----------------------------------------------------------------------------
+
+// a "game" for the lifecycle tests: connects, then does what the mode says
+//   quit        a call, then exit without SteamAPI_Shutdown
+//   shutdown    a call, SteamAPI_Shutdown, then exit
+//   hold        a call, then wait for a signal (or 60 s)
+//   stall       SteamAPI_Shutdown (the library stalls in it)
+static int child_main(const char *mode, const char *shim_path, const char *sock)
+{
+    setenv("LANNER_STEAM_SOCKET", sock, 1);
+    void *lib = dlopen(shim_path, RTLD_NOW | RTLD_LOCAL);
+    if (!lib)
+        return 2;
+    auto init = reinterpret_cast<ESteamAPIInitResult (*)(const char *, SteamErrMsg *)>(dlsym(lib, "SteamInternal_SteamAPI_Init"));
+    if (init(kVersions, nullptr) != k_ESteamAPIInitResult_OK)
+        return 3;
+    void *user = reinterpret_cast<void *(*)()>(dlsym(lib, "SteamAPI_SteamUser_v023"))();
+    reinterpret_cast<bool (*)(void *)>(dlsym(lib, "SteamAPI_ISteamUser_BLoggedOn"))(user);
+    std::string m = mode;
+    auto shutdown = reinterpret_cast<void (*)()>(dlsym(lib, "SteamAPI_Shutdown"));
+    if (m == "shutdown")
+        shutdown();
+    else if (m == "hold")
+        sleep(60);
+    else if (m == "stall")
+        shutdown();
+    return user ? 0 : 4;
+}
+
+static pid_t spawn_child(const char *mode, const std::string &sock)
+{
+    pid_t child = fork();
+    if (child == 0) {
+        execl("/proc/self/exe", "steam-roundtrip", "--child", mode, g_shim_path.c_str(), sock.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    return child;
+}
+
+static void test_proxy_lifecycle()
+{
+    // (a) the game calls SteamAPI_Shutdown, then goes away: the proxy follows at once
+    std::string sock = g_dir + "/life2.sock";
+    unlink(g_events.c_str());
+    pid_t p = start_proxy(sock, false, false);
+    double t0 = now_us();
+    pid_t child = spawn_child("shutdown", sock);
+    waitpid(child, nullptr, 0);
+    int code = wait_exit(p, 5000);
+    double took = (now_us() - t0) / 1000;
+    check(code == 0 && read_file(g_events) == "init\nshutdown\n" && took < 2000,
+          "proxy lifecycle: the game shuts Steam down and exits; the proxy exits 0 at once, Steam shut down once",
+          "exit " + std::to_string(code) + " after " + std::to_string(static_cast<int>(took)) + " ms");
+    if (code == -1)
+        stop_proxy(p, SIGKILL);
+
+    // (b) the game is killed (SIGKILL) while it holds the connection
+    unlink(g_events.c_str());
+    p = start_proxy(sock, false, false);
+    child = spawn_child("hold", sock);
+    nap_ms(400);
+    t0 = now_us();
+    kill(child, SIGKILL);
+    waitpid(child, nullptr, 0);
+    code = wait_exit(p, 5000);
+    took = (now_us() - t0) / 1000;
+    check(code == 0 && read_file(g_events) == "init\nshutdown\n" && took < 1500,
+          "proxy lifecycle: the game is killed; the proxy shuts Steam down and exits 0 within 1.5 s",
+          "exit " + std::to_string(code) + " after " + std::to_string(static_cast<int>(took)) + " ms");
+    if (code == -1)
+        stop_proxy(p, SIGKILL);
+
+    // (c) clients that connect and are not the game do not extend the wait for one
+    p = start_proxy(sock, false, false, "700");
+    t0 = now_us();
+    code = -1;
+    while (code == -1 && now_us() - t0 < 6e6) {
+        int fd = raw_connect(sock);  // a probe: greets without the anchor flag, then leaves
+        if (fd >= 0) {
+            raw_hello(fd, lanner::g_protocol);
+            close(fd);
+        }
+        nap_ms(100);
+        int ws = 0;
+        if (waitpid(p, &ws, WNOHANG) == p)
+            code = WIFEXITED(ws) ? WEXITSTATUS(ws) : 1000 + WTERMSIG(ws);
+    }
+    took = (now_us() - t0) / 1000;
+    check(code == 3 && took < 3000,
+          "proxy lifecycle: a stream of non-game connections does not postpone the 'no game connected' exit (status 3)",
+          "exit " + std::to_string(code) + " after " + std::to_string(static_cast<int>(took)) + " ms");
+    if (code == -1)
+        stop_proxy(p, SIGKILL);
+
+    // (d) Steam does not let go: the game dies while the library is stuck in SteamAPI_Shutdown. The proxy still
+    //     exits, within the grace period, because Steam counts its pid as the game
+    g_proxy_env = {{"LANNER_MOCK_SHUTDOWN_STALL_MS", "20000"}, {"LANNER_STEAM_SHUTDOWN_GRACE_MS", "600"}};
+    g_proxy_log_name = "stall-proxy.log";
+    unlink((g_dir + "/stall-proxy.log").c_str());
+    p = start_proxy(sock, false, false);
+    child = spawn_child("stall", sock);
+    nap_ms(500);  // the child is now blocked in Shutdown, and so is the proxy's thread serving it
+    t0 = now_us();
+    kill(child, SIGKILL);
+    waitpid(child, nullptr, 0);
+    code = wait_exit(p, 8000);
+    took = (now_us() - t0) / 1000;
+    std::string log = read_file(g_dir + "/stall-proxy.log");
+    check(code == 0 && took < 3000 && log.find("exiting anyway") != std::string::npos,
+          "proxy lifecycle: the game dies while Steam is stuck in SteamAPI_Shutdown; the proxy still exits after the grace period",
+          "exit " + std::to_string(code) + " after " + std::to_string(static_cast<int>(took)) + " ms");
+    if (code == -1)
+        stop_proxy(p, SIGKILL);
+    reset_proxy_env();
+}
+
+// ---- item 3: lanner-steam-run --------------------------------------------------------------------------
+
+struct Run {
+    pid_t pid = -1;
+    std::string log, pidfile, sock;
+    pid_t proxy_pid() const
+    {
+        std::string l = read_file(log);
+        size_t at = l.find("started proxy pid ");
+        return at == std::string::npos ? -1 : static_cast<pid_t>(atol(l.c_str() + at + 18));
+    }
+};
+
+// args after the common ones; the launcher's own stdout/stderr go to <log>.out
+static Run start_run(const char *name, std::vector<std::string> args, const char *lib_override = nullptr)
+{
+    Run r;
+    r.log = g_dir + "/" + name + ".log";
+    r.pidfile = g_dir + "/" + name + ".pid";
+    r.sock = g_dir + "/" + name + ".sock";
+    unlink(r.log.c_str());
+    unlink(r.pidfile.c_str());
+    unlink(r.sock.c_str());
+    std::vector<std::string> argv = {"lanner-steam-run", "--app", "480", "--socket", r.sock, "--lib",
+                                     lib_override ? lib_override : g_mock_path, "--proxy", g_proxy_path, "--log", r.log,
+                                     "--pidfile", r.pidfile};
+    if (!lib_override)
+        argv.push_back("--allow-plain-library");
+    for (auto &a : args)
+        argv.push_back(a);
+    r.pid = fork();
+    if (r.pid == 0) {
+        setenv("LANNER_MOCK_EVENTS", g_events.c_str(), 1);
+        int out = open((r.log + ".out").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        dup2(out, 1);
+        dup2(out, 2);
+        std::vector<char *> v;
+        for (auto &a : argv)
+            v.push_back(const_cast<char *>(a.c_str()));
+        v.push_back(nullptr);
+        execv(g_run_path.c_str(), v.data());
+        _exit(127);
+    }
+    return r;
+}
+
+static bool wait_for(const std::function<bool()> &cond, int ms)
+{
+    for (int i = 0; i < ms / 20; i++) {
+        if (cond())
+            return true;
+        nap_ms(20);
+    }
+    return cond();
+}
+
+static void test_run_wrapper()
+{
+    if (g_run_path.empty())
+        return;
+    prctl(PR_SET_CHILD_SUBREAPER, 1);  // orphans (the detached supervisor, a proxy whose supervisor was killed) come to us to reap
+    unlink(g_events.c_str());
+
+    // 1. a normal session: the game connects, plays, exits without shutting Steam down
+    Run r = start_run("run1", {"--wait-ms", "20000"});
+    check(wait_for([&] { return socket_ready(r.sock); }, 5000), "launcher: the proxy it starts listens on the socket");
+    pid_t proxy = r.proxy_pid();
+    pid_t game = spawn_child("quit", r.sock);
+    waitpid(game, nullptr, 0);
+    int st = 0;
+    bool exited = wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 6000);
+    std::string log = read_file(r.log);
+    struct stat sb;
+    check(exited && WIFEXITED(st) && WEXITSTATUS(st) == 0 && proxy > 0 && pid_absent(proxy) &&
+              log.find("exited with status 0") != std::string::npos && log.find("proxy reaped") != std::string::npos &&
+              stat(r.sock.c_str(), &sb) != 0 && access(r.pidfile.c_str(), F_OK) != 0,
+          "launcher: when the game disconnects the proxy exits, is reaped (no zombie left), the socket and pid file are gone, "
+          "the log says so",
+          "launcher exit " + std::to_string(exited ? WEXITSTATUS(st) : -1) + ", proxy pid " + std::to_string(proxy) +
+              (pid_absent(proxy) ? " reaped" : " STILL THERE"));
+    if (!exited)
+        kill(r.pid, SIGKILL), waitpid(r.pid, nullptr, 0);
+
+    // 2. no game ever connects
+    unlink(g_events.c_str());
+    double t0 = now_us();
+    r = start_run("run2", {"--wait-ms", "500"});
+    exited = wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 8000);
+    log = read_file(r.log);
+    check(exited && WEXITSTATUS(st) == 3 && (now_us() - t0) < 5e6 && log.find("no game connected in time") != std::string::npos,
+          "launcher: if no game connects within --wait-ms, the proxy gives up and the launcher exits 3, with the reason logged",
+          "exit " + std::to_string(exited ? WEXITSTATUS(st) : -1));
+    if (!exited)
+        kill(r.pid, SIGKILL), waitpid(r.pid, nullptr, 0);
+
+    // 3. tied to the engine process: it dies, the proxy is told to stop and Steam shut down
+    unlink(g_events.c_str());
+    pid_t engine = fork();
+    if (engine == 0) {
+        pause();
+        _exit(0);
+    }
+    r = start_run("run3", {"--wait-ms", "60000", "--watch-pid", std::to_string(engine)});
+    wait_for([&] { return socket_ready(r.sock); }, 5000);
+    pid_t game3 = spawn_child("hold", r.sock);
+    nap_ms(400);
+    t0 = now_us();
+    kill(engine, SIGKILL);
+    waitpid(engine, nullptr, 0);
+    exited = wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 8000);
+    double took = (now_us() - t0) / 1000;
+    log = read_file(r.log);
+    proxy = r.proxy_pid();
+    check(exited && WEXITSTATUS(st) == 4 && took < 3000 && log.find("is gone: telling the proxy") != std::string::npos &&
+              pid_absent(proxy) && read_file(g_events) == "init\nshutdown\n",
+          "launcher: --watch-pid: the engine process dies, the proxy is stopped within 3 s with Steam shut down, the launcher exits 4",
+          "exit " + std::to_string(exited ? WEXITSTATUS(st) : -1) + " after " + std::to_string(static_cast<int>(took)) + " ms");
+    kill(game3, SIGKILL);
+    waitpid(game3, nullptr, 0);
+    if (!exited)
+        kill(r.pid, SIGKILL), waitpid(r.pid, nullptr, 0);
+
+    // 4. asked to stop (SIGTERM) while a game is connected
+    unlink(g_events.c_str());
+    r = start_run("run4", {"--wait-ms", "60000"});
+    wait_for([&] { return socket_ready(r.sock); }, 5000);
+    pid_t game4 = spawn_child("hold", r.sock);
+    nap_ms(400);
+    proxy = r.proxy_pid();
+    kill(r.pid, SIGTERM);
+    exited = wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 5000);
+    check(exited && pid_absent(proxy) && read_file(g_events) == "init\nshutdown\n",
+          "launcher: SIGTERM stops the proxy gracefully (Steam shut down once) and the launcher after it",
+          "exit " + std::to_string(exited ? WEXITSTATUS(st) : -1));
+    kill(game4, SIGKILL);
+    waitpid(game4, nullptr, 0);
+
+    // 5. detached, the way the Direct host starts it
+    unlink(g_events.c_str());
+    r = start_run("run5", {"--wait-ms", "60000", "--detach"});
+    t0 = now_us();
+    exited = wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 8000);
+    took = (now_us() - t0) / 1000;
+    std::string front = read_file(r.log + ".out");
+    pid_t sup = static_cast<pid_t>(atol(read_file(r.pidfile).c_str()));
+    proxy = r.proxy_pid();
+    check(exited && WEXITSTATUS(st) == 0 && took < 4000 && front.find("ready") != std::string::npos && sup > 0 && !pid_gone(sup) &&
+              socket_ready(r.sock),
+          "launcher --detach: returns 0 once the proxy is listening, leaving a supervisor running",
+          "front exit " + std::to_string(exited ? WEXITSTATUS(st) : -1) + " after " + std::to_string(static_cast<int>(took)) + " ms");
+    pid_t game5 = spawn_child("quit", r.sock);
+    waitpid(game5, nullptr, 0);
+    bool sup_gone = wait_for([&] { return access(r.pidfile.c_str(), F_OK) != 0; }, 6000);
+    int sst = 0;
+    bool reaped_by_us = sup > 0 && waitpid(sup, &sst, 0) == sup;  // we are the subreaper
+    check(sup_gone && reaped_by_us && WIFEXITED(sst) && WEXITSTATUS(sst) == 0 && pid_absent(proxy),
+          "launcher --detach: the detached supervisor ends with the game, reaping the proxy first (no zombie proxy)",
+          "supervisor " + std::to_string(sup) + (reaped_by_us ? " exited " + std::to_string(WEXITSTATUS(sst)) : " not reaped"));
+
+    // 6. the stop command
+    r = start_run("run6", {"--wait-ms", "60000", "--detach"});
+    wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 8000);
+    sup = static_cast<pid_t>(atol(read_file(r.pidfile).c_str()));
+    pid_t stopper = fork();
+    if (stopper == 0) {
+        execl(g_run_path.c_str(), "lanner-steam-run", "--stop", "--socket", r.sock.c_str(), "--pidfile", r.pidfile.c_str(),
+              static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    int stop_status = 0;
+    waitpid(stopper, &stop_status, 0);
+    bool reaped = sup > 0 && waitpid(sup, &sst, 0) == sup;
+    check(WIFEXITED(stop_status) && WEXITSTATUS(stop_status) == 0 && reaped && access(r.pidfile.c_str(), F_OK) != 0,
+          "launcher --stop: stops a supervisor that no game ever connected to; its pid file is removed");
+
+    // 7. the supervisor is killed hard: the proxy still shuts Steam down (parent-death signal)
+    unlink(g_events.c_str());
+    r = start_run("run7", {"--wait-ms", "60000", "--detach"});
+    wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 8000);
+    sup = static_cast<pid_t>(atol(read_file(r.pidfile).c_str()));
+    proxy = r.proxy_pid();
+    pid_t game7 = spawn_child("hold", r.sock);
+    nap_ms(400);
+    kill(sup, SIGKILL);
+    waitpid(sup, nullptr, 0);
+    bool proxy_gone = wait_for([&] { int s2; return waitpid(proxy, &s2, WNOHANG) == proxy || pid_absent(proxy); }, 4000);
+    check(proxy_gone && read_file(g_events) == "init\nshutdown\n",
+          "launcher: if the supervisor itself is killed, the proxy is told to stop and shuts Steam down");
+    kill(game7, SIGKILL);
+    waitpid(game7, nullptr, 0);
+
+    // 8. refusals: a library with no steam bridge in front, and the bridge check passing
+    std::string plain = g_dir + "/plain.so", bridged = g_dir + "/bridged.so";
+    FILE *f = fopen(plain.c_str(), "w");
+    fputs("not a bridge", f);
+    fclose(f);
+    f = fopen(bridged.c_str(), "w");
+    fputs("junk steam-bridge: junk", f);
+    fclose(f);
+    r = start_run("run8", {"--wait-ms", "2000"}, plain.c_str());
+    waitpid(r.pid, &st, 0);
+    int refused = WEXITSTATUS(st);
+    std::string why = read_file(r.log + ".out");
+    r = start_run("run9", {"--wait-ms", "2000"}, bridged.c_str());
+    waitpid(r.pid, &st, 0);
+    int past_check = WEXITSTATUS(st);  // the proxy then fails to load a file that is not a library: 2
+    check(refused == 65 && why.find("no steam bridge") != std::string::npos && past_check == 2,
+          "launcher: a library without the steam bridge is refused (65) with the reason; with the bridge's marker it goes on",
+          "refused " + std::to_string(refused) + ", marked " + std::to_string(past_check));
+
+    // 9. Steam stuck at shutdown when the game dies: bounded by the proxy's grace, the launcher follows
+    unlink(g_events.c_str());
+    r = start_run("run10", {"--wait-ms", "60000", "--env", "LANNER_MOCK_SHUTDOWN_STALL_MS=20000", "--env",
+                            "LANNER_STEAM_SHUTDOWN_GRACE_MS=600"});
+    wait_for([&] { return socket_ready(r.sock); }, 5000);
+    pid_t game10 = spawn_child("stall", r.sock);
+    nap_ms(500);
+    t0 = now_us();
+    kill(game10, SIGKILL);
+    waitpid(game10, nullptr, 0);
+    exited = wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 8000);
+    took = (now_us() - t0) / 1000;
+    check(exited && took < 3500 && pid_absent(r.proxy_pid()),
+          "launcher: Steam stuck in shutdown when the game dies; the proxy is gone within the grace period and reaped",
+          "launcher exit " + std::to_string(exited ? WEXITSTATUS(st) : -1) + " after " + std::to_string(static_cast<int>(took)) + " ms");
+    if (!exited)
+        kill(r.pid, SIGKILL), waitpid(r.pid, nullptr, 0);
+    while (waitpid(-1, nullptr, WNOHANG) > 0) {
+    }
 }
 
 // ---- latency -----------------------------------------------------------------------------------------
@@ -769,6 +1526,21 @@ static void bench(void *self)
                             analog(self, 1, static_cast<InputAnalogActionHandle_t>(i));
                         frame(pipe);
                     })});
+    // item 2: what the game's frame loop asks Steam every frame (lab 6 census: IsSteamRunning and GetHSteamPipe, 8159 times each)
+    auto set_cache = shim<void (*)(int, long)>("lanner_steam_set_cache");
+    auto pipe_fn = shim<HSteamPipe (*)()>("SteamAPI_GetHSteamPipe");
+    set_cache(0, 0);
+    Stat uncached = measure(20000, [&] {
+        running();
+        pipe_fn();
+    });
+    set_cache(1, 250);
+    Stat cached = measure(20000, [&] {
+        running();
+        pipe_fn();
+    });
+    rows.push_back({"the game's per-frame pair IsSteamRunning + GetHSteamPipe, every call to Steam (before)", uncached});
+    rows.push_back({"the same pair with the shim's caches (after)", cached});
     puts("latency over the unix socket, microseconds (this machine, test double as the library):");
     g_report += "\"latency_us\":[";
     for (size_t i = 0; i < rows.size(); i++) {
@@ -788,23 +1560,16 @@ static void bench(void *self)
     printf("  throughput, one thread, synchronous calls: %ld calls/s\n", n);
     g_report += "\"sync_calls_per_second\":" + std::to_string(n) + ",";
     check(rows[1].s.p50 < 1000, "latency: a synchronous call's median is under 1 ms on this machine");
+    char pair[200];
+    snprintf(pair, sizeof pair, "per frame: %.2f us before (2 round trips), %.3f us after", uncached.p50, cached.p50);
+    check(cached.p50 * 10 < uncached.p50,
+          "latency: the cached per-frame pair costs under a tenth of the two round trips it replaces", pair);
 }
 
 int main(int argc, char **argv)
 {
-    if (argc == 4 && std::string(argv[1]) == "--child") {
-        // lifecycle test: a "game" that initialises Steam, makes a call and exits without shutting down
-        setenv("LANNER_STEAM_SOCKET", argv[3], 1);
-        void *lib = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
-        if (!lib)
-            return 2;
-        auto init = reinterpret_cast<ESteamAPIInitResult (*)(const char *, SteamErrMsg *)>(dlsym(lib, "SteamInternal_SteamAPI_Init"));
-        if (init(kVersions, nullptr) != k_ESteamAPIInitResult_OK)
-            return 3;
-        void *user = reinterpret_cast<void *(*)()>(dlsym(lib, "SteamAPI_SteamUser_v023"))();
-        reinterpret_cast<bool (*)(void *)>(dlsym(lib, "SteamAPI_ISteamUser_BLoggedOn"))(user);
-        return user ? 0 : 4;
-    }
+    if (argc == 5 && std::string(argv[1]) == "--child")
+        return child_main(argv[2], argv[3], argv[4]);  // lifecycle tests: a "game" (see child_main)
     int iterations = 25;
     bool bench_only = false;
     std::string report;
@@ -822,6 +1587,10 @@ int main(int argc, char **argv)
             iterations = atoi(argv[++i]);
         else if (a == "--report" && i + 1 < argc)
             report = argv[++i];
+        else if (a == "--probe" && i + 1 < argc)
+            g_probe_path = argv[++i];
+        else if (a == "--run" && i + 1 < argc)
+            g_run_path = argv[++i];
         else if (a == "--bench-only")
             bench_only = true;
         else
@@ -871,6 +1640,15 @@ int main(int argc, char **argv)
     if (!bench_only) {
         test_disconnect();
         test_lifecycle();
+        test_proxy_lifecycle();
+        test_run_wrapper();
+        test_probe_interfaces();
+        test_client_interface();
+        test_cache();
+        test_cache_counts();
+        test_local_answers();
+        test_path_map_logic();
+        test_path_translation();
     }
     // latency: a proxy whose test double does not write its trace file
     proxy = start_proxy(g_sock, false, false);

@@ -103,6 +103,12 @@ inline bool H::ret<bool>()
     return next() & 1;
 }
 
+// Paths. With LANNER_MOCK_PATH set in the proxy's environment the double "returns" that path from every function
+// that fills a buffer with one or returns one (annotations.PATH_OUT/PATH_RET); unset, the random bytes of the other
+// functions. The test then checks what the Android side gets after translation.
+void path_fill(char *buf, size_t cap);
+const char *path_ret(H &h);
+
 // A call result that the next callback frame announces (SteamAPICallCompleted_t) and hands out.
 void complete(uint64_t call, int callback_id, size_t size, H &h);
 

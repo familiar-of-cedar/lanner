@@ -43,3 +43,17 @@ grep -q "functions resolved" "$dir/proxy.log" || { echo "FAIL: the proxy did not
 [ "$direct" = "$viaproxy" ] && [ "$direct_rc" = "$via_rc" ] ||
     { echo "FAIL: the shim's init result differs from Valve's library's"; exit 1; }
 echo "ok   real library: the proxy loads it; with no Steam client, init through the shim fails as Valve's does (proxy exit $proxy_rc)"
+
+# lanner-steam-run's bridge check against the real files: Valve's library alone is refused (65), the library with the
+# steam bridge in front is accepted and the proxy it starts loads it and waits for a game that never comes (3).
+if [ -x "$bin/lanner-steam-run" ]; then
+    if grep -q 'steam-bridge: ' "$valve"; then want=3; what="has the steam bridge in front: accepted"; else want=65; what="is Valve's library alone: refused"; fi
+    set +e
+    "$bin/lanner-steam-run" --app 480 --socket "$dir/r.sock" --lib "$valve" --proxy "$bin/lanner-steam-proxy" --wait-ms 600 \
+        --log "$dir/run.log" --pidfile "$dir/run.pid" >"$dir/run.out" 2>&1
+    run_rc=$?
+    set -e
+    cat "$dir/run.out"
+    [ "$run_rc" = "$want" ] || { echo "FAIL launcher: $valve $what; expected exit $want, got $run_rc"; cat "$dir/run.log" 2>/dev/null; exit 1; }
+    echo "ok   launcher: $(basename "$valve") $what (exit $run_rc)"
+fi

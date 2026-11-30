@@ -76,7 +76,16 @@ started with `DROIDDECK_DIRECT_DOTNET_DIR` pointing there. It holds:
   (seen on the desktop proof) are `SteamAPI_IsSteamRunning`, then `SteamInternal_SteamAPI_Init(const char
   *versions, char *err)` (returns `ESteamAPIInitResult`; 0 = OK); on failure it retries twice 100 ms apart and
   shows its "Steam Error!" dialog. Which of the ~965 flat functions the game reaches after that is D3's survey.
-- **Environment the engine sets:** `SteamAppId` and `SteamGameId` = the app id. Nothing else of Steam's.
+- **Environment the engine sets:** `SteamAppId` and `SteamGameId` = the app id. Nothing else of Steam's. **For the shim (steam-3):**
+  `LANNER_STEAM_SOCKET=<files>/linuxfs/tmp/lst.sock` (the proxy's socket as Android sees it), `LANNER_STEAM_ROOT_PREFIX=<files>/linuxfs`
+  (the container's `/`: Steam's paths in answers, and the game's paths to Steam, are translated through it; `LANNER_STEAM_PATH_MAP=guest=android:...`
+  for libraries bound elsewhere), `LANNER_STEAM_CONNECT_WAIT_MS=10000` while the proxy may still be starting. Optional:
+  `LANNER_STEAM_CACHE=0`, `LANNER_STEAM_IS_RUNNING_TTL_MS`, `LANNER_STEAM_CALL_TIMEOUT_MS`, `LANNER_STEAM_PUMP_BUDGET_US`.
+- **The proxy is started by `lanner-steam-run`, not bare** (steam-3 section 3): `droiddeckctl guest -- /opt/lanner-steam/lanner-steam-run --detach
+  --app <id> --socket /tmp/lst.sock --lib /opt/lanner-steam/valve/libsteam_api64.so --proxy /opt/lanner-steam/lanner-steam-proxy --wait-ms 90000
+  --log /tmp/lanner-steam-<id>.log` (returns when the proxy listens; the supervisor reaps the proxy and exits with the game; stop early with
+  `lanner-steam-run --stop --socket /tmp/lst.sock`; `--watch-pid <engine pid>` ties it to the engine process). A bare detached proxy left a zombie
+  that Steam counted as the running game.
 - **Threads:** on Android Godot's main loop (and so the game's `_Process` and its Steam calls) runs on the engine's
   render thread started by the Java host, not on the Android UI thread; .NET tasks may call from thread-pool
   threads too (not yet checked). Make the shim thread safe.
@@ -127,6 +136,9 @@ proxy (D3) so that a pad press reaches the panel in under 50 ms.
 | S1 | `ISteamInput` answered by the real client as it is: with no controller attached to Steam in Direct (Lanner does not feed the fake Steam Deck there), `GetConnectedControllers` returns none and the game uses Godot's joypad by itself. Nothing to fake | Removes Steam Input from the press path |
 | S2 | If S1 ever returns a controller, the game calls `RunFrame` and one `GetDigitalActionData` per action every frame (about thirty synchronous calls): they must not each cost a socket round trip (batch per `RunFrame`, or answer from a snapshot taken at `RunFrame`) | Main-thread time and one more poll in the press path |
 | S3 | The overlay reports closed (`ISteamUtils::IsOverlayEnabled`, and no `GameOverlayActivated_t` with active set) unless Steam's overlay is really shown | The game stops reading the pad while the platform overlay is open |
+| S4 | **Done (steam-3 sections 5 and 6):** the shim answers `IsOverlayEnabled` and `BOverlayNeedsPresent` false, the `ActivateGameOverlay*` calls and the overlay-notification setters do nothing, and the Steam on-screen keyboards report false, all in the game process (17 functions, listed in the doc and in a test). The lab saw `IsOverlayEnabled` true through the proxy | S3, and the game's own fallbacks (open a link, invite) run instead of a Steam panel nobody can see |
+| S5 | **Done (steam-3 section 2):** `IsSteamRunning` (250 ms) and `GetHSteamPipe` (per init) are answered from a cache in the shim; the per-frame Steam cost is one callback pump | 2 synchronous round trips per frame removed |
+| S6 | **Done (steam-3 section 4):** paths Steam returns (`GetItemInstallInfo`, `GetAppInstallDir`, the Steam Input glyph files, ...) and paths the game gives Steam (`SetInputActionManifestFilePath`, screenshots, UGC upload) are translated between the container's and Android's view through `LANNER_STEAM_ROOT_PREFIX` / `LANNER_STEAM_PATH_MAP`. **D1/the host must set them** | the game's workshop folder and Steam Input glyphs open |
 
 ### What D4 provides
 
