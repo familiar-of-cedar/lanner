@@ -1706,6 +1706,7 @@ def run_confirm(args: argparse.Namespace) -> int:
             arm_args.env = list(args.env) + arm["env"]
             arm_args.path, arm_args.route = arm["path"] or args.path, arm["route"] or args.route
             arm_args.stop_after, arm_args.no_results_row = False, True
+            cool_down(args)
             code = ScreenBench(arm_args).run()
             summary = json.loads((OUT_ROOT / arm_args.name / "summary.json").read_text())
             runs.append(arm_args.name)
@@ -1777,6 +1778,17 @@ def run_confirm(args: argparse.Namespace) -> int:
     return 0 if failure is None else 1
 
 
+def cool_down(args: argparse.Namespace) -> None:
+    """Wait (idle, between arms) until the battery is under --cool-below degrees so each arm starts from the same heat."""
+    if not args.cool_below:
+        return
+    command = ["python3", str(REPO / "tools" / "droiddeckctl"), "--serial", args.serial, "wait", "cool", "--below", str(args.cool_below),
+               "--timeout", "900"]
+    started = time.time()
+    done = subprocess.run(command, capture_output=True, text=True, timeout=1000)
+    print(f"cool-down to {args.cool_below} C: {'ok' if done.returncode == 0 else 'timed out'} after {time.time() - started:.0f} s", flush=True)
+
+
 def run_sweep(args: argparse.Namespace) -> int:
     """--mode sweep: the frame caps in --caps, each a screen arm with latency and power, in --rounds rounds with the
     order rotated each round (drift and heat do not favour one cap). Reports per cap pacing against the cap, press-to-screen,
@@ -1796,6 +1808,7 @@ def run_sweep(args: argparse.Namespace) -> int:
             arm_args = copy.copy(args)
             arm_args.mode, arm_args.name = "screen", f"{args.name}/r{round_no + 1:02d}-c{cap}"
             arm_args.fps_cap, arm_args.with_power, arm_args.stop_after, arm_args.no_results_row = cap, True, False, True
+            cool_down(args)
             code = ScreenBench(arm_args).run()
             summary = json.loads((OUT_ROOT / arm_args.name / "summary.json").read_text())
             runs.append(arm_args.name)
@@ -1892,6 +1905,7 @@ def main() -> int:
                              "0.052 is 5.3 %%); 0 turns that check off")
     parser.add_argument("--seed", type=int, default=benchlib.CONFIRM_SEED)
     parser.add_argument("--keep-running", action="store_true", help="confirm: leave the last arm's session up")
+    parser.add_argument("--cool-below", type=float, default=0, metavar="C", help="sweep/confirm: before each arm wait until the battery is under C degrees (0: do not wait)")
     parser.add_argument("--caps", default="30,40,60,120", help="sweep: the frame caps, comma separated")
     parser.add_argument("--rounds", type=int, default=2, help="sweep: rounds of all caps")
     args = parser.parse_args()
