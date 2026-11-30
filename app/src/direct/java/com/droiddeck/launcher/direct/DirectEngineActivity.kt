@@ -34,7 +34,9 @@ import java.io.File
 class DirectEngineActivity : GodotActivity() {
     private var bridge: PadBridge? = null
     private var controls: OnScreenControls? = null
-    private val pad = DirectPad()
+    /** Made in onCreate, after the launch environment is set (the joypad number is one of its switches). */
+    private lateinit var pad: DirectPad
+    private var probe: DirectPadProbeRunner? = null
     private var saveGuard: DirectSaveGuard.Monitor? = null
     private var saveGuardMode = DirectSaveGuard.Mode.OFF
     @Volatile private var saveGuardStop = false
@@ -62,12 +64,21 @@ class DirectEngineActivity : GodotActivity() {
                     .onFailure { Log.w(TAG, "could not preload $name", it) }
             }
         }
+        pad = DirectPad(DirectEngine.padDevice(Os.getenv(DirectEngine.ENV_PAD_DEVICE)))
         Log.i(TAG, "starting the engine with ${env.size} environment entries")
         startSaveGuard()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onCreate(savedInstanceState)
         requestedRefreshHz()?.let { requestRefreshRate(it) }
         if (intent.getBooleanExtra(EXTRA_ON_SCREEN_PAD, true)) addPad(intent.getStringExtra(DirectEngine.EXTRA_APP_ID))
+        // The press-to-screen probe (DirectPadProbe): idle until the app's own agent provider sends a request.
+        probe = DirectPadProbeRunner(this, pad) { findSurface(window.decorView) }.also { it.register() }
+    }
+
+    private fun findSurface(root: View): android.view.SurfaceView? {
+        if (root is android.view.SurfaceView) return root
+        if (root is ViewGroup) for (i in 0 until root.childCount) findSurface(root.getChildAt(i))?.let { return it }
+        return null
     }
 
     private fun addPad(appId: String?) {
@@ -133,6 +144,7 @@ class DirectEngineActivity : GodotActivity() {
     }
 
     override fun onDestroy() {
+        probe?.unregister()
         finishSaveGuard()
         controls?.releaseAll()
         bridge?.stop()

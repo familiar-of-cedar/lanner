@@ -86,6 +86,10 @@ class AgentBridgeProvider : ContentProvider() {
             AgentAccess.requireCommands(context)
             AgentLatency.handle(request)
         }
+        "direct-latency" -> {
+            AgentAccess.requireCommands(context)
+            AgentDirectLatency.handle(context, request)
+        }
         "guest" -> {
             AgentAccess.requireCommands(context)
             guest(context, JSONObject(request.toString()).put("kind", "exec"), timeoutMs(request, 30.0, 10_000))

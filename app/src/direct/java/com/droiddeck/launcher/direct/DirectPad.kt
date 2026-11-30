@@ -58,6 +58,27 @@ class DirectPad(private val device: Int = DEVICE) : PadBridge.PadSink {
         last.copyFrom(state)
     }
 
+    /**
+     * The latency probe's entry (DirectPadProbe): one edge of one input, through the same timing hook and the same engine
+     * calls as a change of the on-screen pad. [eventNs] is the System.nanoTime() the probe took for this edge. False when
+     * the pad is not connected to the engine yet.
+     */
+    @Synchronized
+    fun probe(input: DirectPadProbe.PadInput, down: Boolean, eventNs: Long): Boolean {
+        if (!connected) return false
+        val button = input.button
+        if (button != null) {
+            onEvent?.invoke("button", button, if (down) 1f else 0f, eventNs)
+            GodotLib.joybutton(device, button, down)
+        } else {
+            val x = if (down) input.hatX else last.hatX()
+            val y = if (down) input.hatY else last.hatY()
+            onEvent?.invoke("hat", x, y.toFloat(), eventNs)
+            GodotLib.joyhat(device, x, y)
+        }
+        return true
+    }
+
     private fun axis(index: Int, now: Float, before: Float) {
         if (now == before) return
         onEvent?.invoke("axis", index, now, System.nanoTime())

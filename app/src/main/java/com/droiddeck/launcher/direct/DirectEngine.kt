@@ -174,6 +174,23 @@ object DirectEngine {
         if (eq <= 0) null else line.substring(0, eq).trim() to line.substring(eq + 1).trim()
     }.toMap()
 
+    /**
+     * `DROIDDECK_DIRECT_PAD_DEVICE=0..15`: the joypad number Lanner's pad takes in the engine (default 15, clear of the real
+     * controllers Godot numbers from 0). The game's own-input strategy picks its glyph set from the name of joypad 0 only
+     * (docs/direct/input-2.md), so 0 is the lab's way to see the Xbox 360 glyphs; a real controller would then share the number.
+     */
+    const val ENV_PAD_DEVICE = "DROIDDECK_DIRECT_PAD_DEVICE"
+    const val DEFAULT_PAD_DEVICE = 15
+    fun padDevice(raw: String?): Int = raw?.trim()?.toIntOrNull()?.takeIf { it in 0..15 } ?: DEFAULT_PAD_DEVICE
+
+    /**
+     * The shim's two pad switches (tools/direct/steam/src/shim_core.cpp, docs/direct/input-2.md). The host sets neither: the
+     * shim's defaults apply (`LANNER_STEAM_OVERLAY_NOTICES=drop`, `LANNER_STEAM_INPUT=steam`) and `direct_env` overrides them
+     * for a launch, which is how the lab A/Bs them. Named here so the tests pin the spelling the docs give the lab.
+     */
+    const val ENV_STEAM_OVERLAY_NOTICES = "LANNER_STEAM_OVERLAY_NOTICES"
+    const val ENV_STEAM_INPUT = "LANNER_STEAM_INPUT"
+
     const val ENV_MONO_AOT_MODE = "DROIDDECK_DIRECT_MONO_AOT_MODE"
 
     const val ENV_PREINIT = "DROIDDECK_DIRECT_PREINIT"
