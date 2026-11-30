@@ -2,7 +2,10 @@ package com.droiddeck.launcher.direct
 
 import android.os.Build
 import android.os.Bundle
+import android.system.ErrnoException
 import android.system.Os
+import android.os.SystemClock
+import android.widget.Toast
 import android.util.Log
 import android.view.Surface
 import android.view.View
@@ -32,6 +35,10 @@ class DirectEngineActivity : GodotActivity() {
     private var bridge: PadBridge? = null
     private var controls: OnScreenControls? = null
     private val pad = DirectPad()
+    private var saveGuard: DirectSaveGuard.Monitor? = null
+    private var saveGuardMode = DirectSaveGuard.Mode.OFF
+    @Volatile private var saveGuardStop = false
+    private var saveGuardThread: Thread? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val env = intent.getStringArrayExtra(EXTRA_ENVIRONMENT).orEmpty()
@@ -56,6 +63,7 @@ class DirectEngineActivity : GodotActivity() {
             }
         }
         Log.i(TAG, "starting the engine with ${env.size} environment entries")
+        startSaveGuard()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onCreate(savedInstanceState)
         requestedRefreshHz()?.let { requestRefreshRate(it) }
@@ -119,14 +127,76 @@ class DirectEngineActivity : GodotActivity() {
 
     override fun onGodotForceQuit(instance: Godot) {
         Log.i(TAG, "engine asked to quit")
+        finishSaveGuard()
         pad.disconnect()
         super.onGodotForceQuit(instance)
     }
 
     override fun onDestroy() {
+        finishSaveGuard()
         controls?.releaseAll()
         bridge?.stop()
         super.onDestroy()
+    }
+
+    /** `android.system.Os.lstat` with the change time (java.nio's unix view is not reliable on Android). */
+    private val androidStat = DirectSaveGuard.Stat { f ->
+        try {
+            val st = Os.lstat(f.path)
+            fun ms(sec: Long, nsec: Long) = sec * 1000 + nsec / 1_000_000
+            if (Build.VERSION.SDK_INT >= 29) DirectSaveGuard.Entry(st.st_size, ms(st.st_mtim.tv_sec, st.st_mtim.tv_nsec), ms(st.st_ctim.tv_sec, st.st_ctim.tv_nsec))
+            else DirectSaveGuard.Entry(st.st_size, st.st_mtime * 1000, st.st_ctime * 1000)
+        } catch (_: ErrnoException) {
+            null
+        }
+    }
+
+    /**
+     * The save tripwire (DirectSaveGuard, docs/direct/save-time-1.md): list the user folder before the engine starts, compare
+     * while it runs and at exit. Warns loudly (log, `logs/save-guard.txt`, a toast); with `DROIDDECK_DIRECT_SAVE_GUARD=abort`
+     * it also kills this process, the engine, the moment more than the limit of files in other profiles have changed.
+     */
+    private fun startSaveGuard() {
+        val mode = runCatching { DirectSaveGuard.mode(Os.getenv(DirectSaveGuard.ENV_MODE)) }.getOrElse {
+            Log.e(DirectSaveGuard.TAG, "${it.message}; running with the default (warn)"); DirectSaveGuard.Mode.WARN
+        }
+        if (mode == DirectSaveGuard.Mode.OFF) { Log.w(DirectSaveGuard.TAG, "off (${DirectSaveGuard.ENV_MODE}=off): nothing watches the save folder"); return }
+        val max = runCatching { DirectSaveGuard.max(Os.getenv(DirectSaveGuard.ENV_MAX)) }.getOrDefault(DirectSaveGuard.DEFAULT_MAX)
+        val root = Os.getenv("DROIDDECK_DIRECT_USER_DIR")?.takeIf { it.isNotEmpty() }?.let { File(it) }
+        if (root == null || !root.isDirectory) { Log.w(DirectSaveGuard.TAG, "no user folder to watch (${root ?: "DROIDDECK_DIRECT_USER_DIR unset"})"); return }
+        val started = SystemClock.elapsedRealtime()
+        val monitor = DirectSaveGuard.Monitor(DirectSaveGuard.snapshot(root, androidStat), max, androidStat)
+        saveGuard = monitor
+        saveGuardMode = mode
+        Log.i(DirectSaveGuard.TAG, "mode ${mode.name.lowercase()}, ${monitor.baselineLine} (took ${SystemClock.elapsedRealtime() - started} ms)")
+        saveGuardThread = Thread({
+            while (!saveGuardStop) {
+                try { Thread.sleep(DirectSaveGuard.pollIntervalMs(SystemClock.elapsedRealtime() - started)) } catch (_: InterruptedException) { break }
+                val report = runCatching { monitor.poll() }.getOrNull() ?: continue
+                saveGuardAlarm(report)
+            }
+        }, "direct-save-guard").apply { isDaemon = true; start() }
+    }
+
+    private fun saveGuardAlarm(report: DirectSaveGuard.Report) {
+        val text = "ALARM: ${report.summary()}\n${report.details()}"
+        Log.e(DirectSaveGuard.TAG, text)
+        runCatching { File(filesDir, "direct/logs/save-guard.txt").writeText(text + "\n") }
+        runOnUiThread { Toast.makeText(this, "Save guard: ${report.foreign.size} save files in profiles you are not playing were changed (adb logcat -s ${DirectSaveGuard.TAG})", Toast.LENGTH_LONG).show() }
+        if (saveGuardMode == DirectSaveGuard.Mode.ABORT) {
+            Log.e(DirectSaveGuard.TAG, "mode abort: killing the engine process now")
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
+
+    private fun finishSaveGuard() {
+        val monitor = saveGuard ?: return
+        saveGuard = null
+        saveGuardStop = true
+        saveGuardThread?.interrupt()
+        val report = runCatching { monitor.finish() }.getOrNull() ?: return
+        if (report.exceeded) saveGuardAlarm(report)
+        else Log.i(DirectSaveGuard.TAG, "OK at exit: ${report.summary()}")
     }
 
     companion object {

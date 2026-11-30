@@ -65,6 +65,8 @@ class DirectLaunchActivity : Activity() {
             val extraEnv = DirectEngine.parseEnv(intent.getStringExtra(DirectEngine.EXTRA_ENV))
             // Images are linked in only when an AOT mode was asked for (unset = JIT only); a bad mode or full AOT without images is refused.
             val aotMode = DirectEngine.aotMode(extraEnv)
+            // A typo in the save guard's switches is refused here, before anything starts (it must not silently run unguarded).
+            DirectSaveGuard.mode(extraEnv[DirectSaveGuard.ENV_MODE]); DirectSaveGuard.max(extraEnv[DirectSaveGuard.ENV_MAX])
             val aot = DirectEngine.aotImages(aotMode, plan.paths.aot)
             val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
                 aot = aot, natives = natives, managed = managed)
