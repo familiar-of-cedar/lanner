@@ -27,7 +27,7 @@ observed. **MEASURED** = numbers from the suite on this desktop (Ryzen 7800X3D),
 | Valve's real library behind the proxy, no Steam client | VERIFIED: SDK 1.60 x86_64 (the game's own copy, desktop only, not in CI) and SDK 1.65 linux-x64 / linux-arm64 from NuGet (CI): the proxy resolves the functions, and `SteamAPI_InitFlat` through the shim returns the same result and message as Valve's library loaded directly (`1 "Failed to load module '.../steamclient.so'"`) |
 | real Steam client | **not run.** No app-480 smoke test: Steam was not running on this desktop and I did not start it. Zero `SteamAPI_Init` calls against a live client, for any app id |
 | phone | nothing run (phone unreachable); lab request filed, checklist in section 9 |
-| pack(8) binding (Windows depot) | **open, blocks callbacks with the Windows Steamworks.NET**, section 5.4 |
+| pack(8) binding (Windows depot) | **resolved on branch `direct/steam-packing`: compose with Steamworks.NET's Linux build, shim as `libsteam_api.so` (`steam-2.md`)**; the list of affected callbacks in 5.4 below is corrected there |
 
 ## 2. What the game uses (VERIFIED, `tools/usage_scan.py` on the game's managed DLLs)
 
@@ -163,7 +163,7 @@ and this shim would be unnecessary. Not used.
 - Security: the socket is created mode 0600 and the proxy only accepts peers with its own uid, taken from
   `SO_PEERCRED` of a socketpair, not `getuid()`, because proot reports uid 0 inside the container.
 
-### 5.4 Struct packing: the Windows-depot binding (OPEN, top risk R1)
+### 5.4 Struct packing: the Windows-depot binding (RESOLVED in steam-2.md; kept as written, with two corrections: `UserStatsReceived_t` is only over-read, not misread, and fix A is the decision)
 Valve packs callback structs with `#pragma pack(4)` on Linux/macOS and `pack(8)` on Windows, and Steamworks.NET
 bakes the same choice into each build (`Packsize.value`). VERIFIED with `dnfile` on the assemblies:
 - the game's Linux-depot `Steamworks.NET.dll`: binds `steam_api`, ClassLayout packing 4 for 229 types;
@@ -323,7 +323,7 @@ offline).
 
 ## 10. Risks
 
-- **R1 packing** (5.4): wrong callback fields with the Windows-depot binding. Blocks step 3.
+- **R1 packing** (5.4): wrong callback fields with the Windows-depot binding. Fixed by the Linux assembly (steam-2.md); step 3 uses it.
 - **R2 socket path through proot**: the guest path the proxy binds must be the host path the Android process
   connects to (INFERRED). Step 2 checks it.
 - **R3 skew in path A**: `UGC_GetNumSubscribedItems/GetSubscribedItems` called with the 1.60 signature on a 1.65

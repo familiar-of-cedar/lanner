@@ -49,11 +49,16 @@ started with `DROIDDECK_DIRECT_DOTNET_DIR` pointing there. It holds:
 
 ### For D3 (Steamworks proxy shim)
 
-- **Library name:** `libsteam_api64.so` for the Windows depot Lanner installs (its Steamworks.NET imports
-  `steam_api64`); `libsteam_api.so` for a Linux depot (imports `steam_api`). Ship one file and install it under
-  the name(s) the installed depot needs; the host places every `.so` from the native folder.
-- **Where:** `<files>/direct/native/<appid>/libsteam_api64.so` (Slay the Spire 2: `<files>/direct/native/2868840/`).
-  `DirectLaunchActivity` refuses to start without it (the game cannot get past Steam init without one; only
+- **Library name follows the managed assembly, and the assembly must be the Linux build** (docs/direct/steam-2.md): the
+  Windows depot's Steamworks.NET.dll (imports `steam_api64`) packs callback structs to 8 bytes, which Valve's Linux
+  library and the shim do not, so callbacks with 64-bit members (leaderboard upload, multiplayer connection state,
+  lobby creation, workshop item installed) are misread. Direct therefore composes with Steamworks.NET 2024.8.0's Linux
+  build (imports `steam_api`, packs to 4): put it in `<files>/direct/managed/<appid>/Steamworks.NET.dll` (the composer
+  replaces the game's own copy with it) and install the shim as `libsteam_api.so`. The launch activity refuses to start
+  when the composed assembly binds a name for which the native folder has no `lib<name>.so`.
+- **Where:** `<files>/direct/native/<appid>/libsteam_api.so` (Slay the Spire 2: `<files>/direct/native/2868840/`;
+  `libsteam_api64.so` is still accepted, for the depot's own Windows assembly, which is only good for a first look at the
+  Steam dialog). `DirectLaunchActivity` refuses to start without one (the game cannot get past Steam init without one; only
   `--ez direct_allow_no_steam true` starts anyway, to see the game's own Steam error dialog).
 - **How it is loaded:** by the .NET runtime's P/Invoke resolution, from `NATIVE_DLL_SEARCH_DIRECTORIES` = the
   launch folder (and `DROIDDECK_DIRECT_NATIVE_DIRS`, colon separated, searched first). It is `dlopen`ed into the

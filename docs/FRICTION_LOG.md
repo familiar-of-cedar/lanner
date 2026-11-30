@@ -67,3 +67,29 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - The first probe used the SDK-1.60 versioned accessors (`SteamAPI_SteamApps_v008`); CI showed they are absent with
   the bridge + 1.65 library. Only CI on arm64 could show it (no arm64 toolchain or library on the desktop). The
   probe now takes interfaces through `FindOrCreateUserInterface`, as the game does.
+
+## 2026-11-29, squad D3 (direct/steam-packing), the pack(8) blocker
+
+- **The brief's premise was half wrong and I found out only by measuring.** steam-1 and the #14 milestone said
+  `UserStatsReceived_t` would be misread by a pack(8) binding. The layout test says its fields sit at the same offsets
+  (the 64-bit member after the first `int` is a packed `CSteamID`); only the struct size differs. Four of the game's
+  14 callbacks are really misread. Lesson: a claim about layout is a measurement, not a reading of the header; the
+  C++ headers' offsets are now emitted by the build (`steam-layout --json`) and compared with `Marshal.OffsetOf`.
+- **Planned the cheap fix (patch `ClassLayout` 8 -> 4 in the Windows assembly), killed it by reading the source:**
+  `Packsize.Test()` in `InitEx` compares against a number the compiler baked in per platform, so a patched layout
+  fails init. Saved a day of byte-poking; cost: reading `Packsize.cs`, which I should have done first.
+- **The game's own Steamworks.NET is not the release build**: version 1.0.0.0, `SteamworksNETVersion` 20.2.0, a Godot
+  plugin class inside it, `IntPtr` where the release has a UTF-8 handle. "Same version" in the docs meant "same SDK",
+  not "same assembly". A metadata diff (System.Reflection.Metadata, 200 lines) answered it in minutes where reading
+  would not have; dnfile/dncil were fine for IL strings but not for signatures.
+- **Re-marshalling a struct to compare bytes is a trap**: padding is not carried (zeroed), `bool` becomes 0/1,
+  `ByValTStr` rewrites bytes after the NUL, `Marshal.SizeOf` refuses enums and arrays. Four rounds of test fixes
+  (a nested `SteamUGCDetails_t` failed on three bytes of padding). The comparison now masks padding and normalises
+  bools and skips string fields, and says so.
+- **Gradle on this box**: needs `JAVA_HOME` = JDK 17 (the default is 25, which lacks a compiler capability for the
+  toolchain), `ANDROID_HOME`, `GITHUB_ACTIONS=false` and the MaliBridge submodule initialised, before even
+  `:app:testDebugUnitTest --tests ...DirectComposeTest` runs (80 s once it does).
+- **zsh noclobber again**: `>` into an existing results file silently kept the old file, so a rerun looked like the
+  same failure. `>|`.
+- **Not verifiable here**: the Windows depot's own Steamworks.NET.dll (no Windows depot on this machine, and the owner's
+  login is not mine to use). The conclusion rests on the build rule and a lab file dump; both are named as such.
