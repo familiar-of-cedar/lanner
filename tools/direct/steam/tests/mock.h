@@ -14,6 +14,15 @@ namespace mock {
 
 void record(uint64_t call_hash);
 
+// LANNER_MOCK_CLIENT_LAYOUT=1: the test double's ISteamClient objects have the vtable layout of the real Steam client's
+// SteamClient017 / 021 / 023, and the library's flat SteamAPI_ISteamClient_GetISteam* functions are thunks through the
+// 023 slot of the method, as Valve's are. Which method each flat call really ran is written to LANNER_MOCK_EVENTS
+// ("client-get <object version> <method wanted> landed <method run> ok|WRONG"). Off, all four return nullptr/false
+// and the generated hash-based answers apply.
+void *client_create(const char *version);
+void *client_default();
+bool client_get(const char *method, void *self, void **out);
+
 struct H {
     uint64_t h = 1469598103934665603ull;
     uint64_t stream = 0;

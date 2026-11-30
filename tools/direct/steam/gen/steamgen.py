@@ -285,6 +285,13 @@ def gen_proxy(funcs):
 def mock_fn(f, callback_ids):
     ret = f.ret.strip()
     o = [open_fn(f, True) + f"    mock::H _h(\"{f.name}\");\n"]
+    # the layout-faithful ISteamClient of tests/mock_core.cpp (LANNER_MOCK_CLIENT_LAYOUT=1; off, these return nothing)
+    if f.name.startswith("SteamAPI_ISteamClient_GetISteam") and f.name != "SteamAPI_ISteamClient_GetISteamGenericInterface":
+        o.append(f"    {{ void *_c; if (mock::client_get(\"{f.name[len('SteamAPI_ISteamClient_'):]}\", self, &_c)) return static_cast<{ret}>(_c); }}\n")
+    elif f.name == "SteamClient":
+        o.append(f"    if (void *_c = mock::client_default()) return static_cast<{ret}>(_c);\n")
+    elif f.name == "SteamInternal_CreateInterface":
+        o.append("    if (void *_c = mock::client_create(ver)) return _c;\n")
     for t, n, _, _ in f.trailing:
         o.append(f"    _h.in(&{n}, sizeof {n});\n")
     for p in ordered(f):

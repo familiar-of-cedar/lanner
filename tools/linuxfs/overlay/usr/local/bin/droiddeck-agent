@@ -38,6 +38,68 @@ def log(message):
     print("== agent: " + message, flush=True)
 
 
+# Every process that loads libblsession.so is a child subreaper (tools/linuxfs/preload/subreaper.c), the agent included, so a
+# daemon that double-forks away from a command run here (lanner-steam-run --detach: its supervisor) is adopted by the agent,
+# and nothing waits for it: it stays <defunct> until the session stops. The agent reaps those, and only those: its own
+# children are waited by their Popen, and reaping one of them here would turn its exit status into 0.
+_spawn_lock = threading.Lock()
+_own_children = set()
+REAP_INTERVAL = 2.0
+
+
+def spawn(argv, **kwargs):
+    with _spawn_lock:
+        proc = subprocess.Popen(argv, **kwargs)
+        _own_children.add(proc.pid)
+    return proc
+
+
+def forget(proc):
+    with _spawn_lock:
+        _own_children.discard(proc.pid)
+
+
+def reap_adopted_orphans(proc=Path("/proc"), me=None):
+    me = os.getpid() if me is None else me
+    reaped = []
+    with _spawn_lock:
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid in _own_children:
+                continue
+            try:
+                stat = (entry / "stat").read_text()
+                state, ppid = stat[stat.rindex(")") + 2:].split()[:2]
+            except (OSError, ValueError):
+                continue
+            if state != "Z" or int(ppid) != me:
+                continue
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                    reaped.append(pid)
+            except ChildProcessError:
+                pass
+    return reaped
+
+
+class OrphanReaper(threading.Thread):
+
+    def __init__(self, interval=REAP_INTERVAL):
+        super().__init__(daemon=True, name="orphan-reaper")
+        self.interval = interval
+
+    def run(self):
+        while True:
+            time.sleep(self.interval)
+            try:
+                for pid in reap_adopted_orphans():
+                    log("reaped adopted orphan pid %d" % pid)
+            except OSError:
+                pass
+
+
 def write_json(path, value):
     tmp = path.with_name(path.name + ".tmp")
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as stream:
@@ -285,10 +347,17 @@ def tag_game_windows(snap, proc=Path("/proc")):
             if not app:
                 continue
             try:
-                done = subprocess.run(["xprop", "-display", display, "-id", str(win["window"]), "-f", "STEAM_GAME", "32c",
-                                       "-set", "STEAM_GAME", app],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
+                tag = spawn(["xprop", "-display", display, "-id", str(win["window"]), "-f", "STEAM_GAME", "32c",
+                             "-set", "STEAM_GAME", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    done = tag.wait(timeout=5) == 0
+                except subprocess.TimeoutExpired:
+                    tag.kill()
+                    tag.wait()
+                    done = False
+                finally:
+                    forget(tag)
+            except OSError:
                 done = False
             log("game window %s on %s tagged STEAM_GAME=%s: %s" % (win["window"], display, app, "ok" if done else "failed"))
             tagged = tagged or done
@@ -991,7 +1060,7 @@ def run_exec(req):
         raise AgentError("INVALID_REQUEST", "stdin must be a string")
     started = time.monotonic()
     try:
-        proc = subprocess.Popen(
+        proc = spawn(
             argv, cwd=req.get("cwd") or None, env=env, start_new_session=True,
             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1051,6 +1120,7 @@ def run_exec(req):
             except ProcessLookupError:
                 pass
             proc.wait(timeout=5)
+        forget(proc)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
@@ -1131,6 +1201,7 @@ def serve(agent_dir, focus=True, poll=0.1):
         FocusWatcher(agent_dir / "focus.json").start()
     if focus:
         KeyboardWatcher(agent_dir).start()
+    OrphanReaper().start()
     write_json(agent_dir / "hello.json", {"pid": os.getpid(), "version": VERSION, "started": int(time.time() * 1000),
                                           "displays": displays(), "focus": can_focus})
     log("serving %s (focus %s)" % (agent_dir, "on" if can_focus else "off"))

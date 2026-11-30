@@ -12,7 +12,7 @@ name: Direct Steam shim and proxy
 on:
   push:
     branches: ['direct/**']
-    paths: ['tools/direct/steam/**', 'tools/direct/engine/compose.py', 'tools/native-engine/steam-bridge/**', '.github/workflows/direct-steam.yml']
+    paths: ['tools/direct/steam/**', 'tools/direct/engine/compose.py', 'tools/native-engine/steam-bridge/**', 'tools/linuxfs/overlay/usr/local/bin/droiddeck-agent', 'tools/tests/test_droiddeck_agent.py', '.github/workflows/direct-steam.yml']
   pull_request:
     paths: ['tools/direct/steam/**', 'tools/direct/engine/compose.py', '.github/workflows/direct-steam.yml']
   workflow_dispatch:
@@ -85,6 +85,13 @@ jobs:
           want=$([ "${{ matrix.member }}" = linux-x64 ] && echo "$LIB_X64_SHA256" || echo "$LIB_ARM64_SHA256")
           echo "$want  $RUNNER_TEMP/valve/libsteam_api.so" | sha256sum -c -
           sh tools/direct/steam/tests/real_library.sh out host "$RUNNER_TEMP/valve/libsteam_api.so"
+      - name: Valve's real library - which vtable slot each flat GetISteam* calls, and which SteamClient versions init creates (docs/direct/steam-4.md)
+        run: |
+          set -o pipefail
+          sh tools/direct/steam/tests/client_layout.sh out "$RUNNER_TEMP/sdk-lib" "$RUNNER_TEMP/valve/libsteam_api.so" | tee out/host/client-layout-output.txt
+          { echo '```'; tail -4 out/host/client-layout-output.txt | cut -c1-400; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The guest agent reaps the daemons it adopts, and never its own children (docs/direct/steam-4.md, item 2)
+        run: python3 -m unittest tools/tests/test_droiddeck_agent.py -k adopted
       - name: The same with the native engine's steam bridge in front (arm64, as on the phone today)
         if: matrix.arch == 'arm64'
         run: |
@@ -103,6 +110,7 @@ jobs:
             out/host/test-output.txt
             out/host/packing-output.txt
             out/host/ifaces-output.txt
+            out/host/client-layout-output.txt
             out/layout.json
             out/managed/asmdump/
             out/swnet/linux-x64/Steamworks.NET.dll
