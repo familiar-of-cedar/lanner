@@ -455,8 +455,13 @@ def animation(w, name, a, d, bidx, sli, ikidx, tcidx, pcidx, phidx, skidx, evidx
     for cname, tls in phs.items():
         w.varint(0 if cname == "" else phidx[cname] + 1); w.varint(len(tls))
         for kind, frames in tls.items():
-            t = {"inertia": 0, "strength": 1, "damping": 2, "mass": 4, "wind": 5, "gravity": 6, "mix": 7}[kind]
+            t = {"inertia": 0, "strength": 1, "damping": 2, "mass": 4, "wind": 5, "gravity": 6, "mix": 7, "reset": 8}[kind]
             w.byte(t)
+            if t == 8:
+                w.varint(len(frames))
+                for f in frames:
+                    w.f32(f["time"])
+                continue
             float_timeline(w, frames, 1, ["value"], 0.0)
     # attachment timelines (deform, sequence)
     atts = a.get("attachments", {})

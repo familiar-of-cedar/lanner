@@ -101,7 +101,7 @@ float Curve::evaluate(float t, int channel) const {
 	}
 	int i = search(t);
 	float v0 = value(i, channel);
-	if (i == n - 1 || t <= time(i)) {
+	if (i == n - 1 || t < time(i) || (t == time(i) && kinds[i] != BEZIER)) {
 		return v0;
 	}
 	float t0 = time(i), t1 = time(i + 1), v1 = value(i + 1, channel);
@@ -267,6 +267,11 @@ Skeleton::Skeleton(const SkeletonData *d) : data(d) {
 	physics.resize(d->physics.size());
 	for (size_t i = 0; i < physics.size(); i++) {
 		physics[i].data = &d->physics[i];
+	}
+	// A bone no update reaches (skin-required, skin off) keeps the game's untouched identity, which in this y-up
+	// space is the y flip the getters undo.
+	for (auto &b : bones) {
+		b.d = -1;
 	}
 	children_.resize(bones.size());
 	for (size_t i = 0; i < bones.size(); i++) {
@@ -560,37 +565,42 @@ void Skeleton::world_from(Bone &b, float x, float y, float rot, float scx, float
 }
 
 // Recomputes a bone's applied local values from its world matrix (after a constraint moved the world matrix).
+// The game's skeleton is y-down (scale y -1), so its runtime does this on matrices with the y row negated, and a few
+// of its formulas mix those with matrices that are not (a mirrored bone that is updated again, a no-scale bone
+// whose parent turns it). To match it number for number the work is done on the negated copies here.
 void Skeleton::update_applied(Bone &b) {
+	const float sy = -scale_y; // the game's skeleton scale y
+	const float wa = b.a, wb = b.b, wc = -b.c, wd = -b.d, wy = -b.world_y;
 	if (b.data->parent < 0) {
 		b.ax = b.world_x - x;
-		b.ay = b.world_y - y;
-		b.arotation = std::atan2(b.c, b.a) * RAD;
-		b.ascale_x = std::sqrt(b.a * b.a + b.c * b.c);
-		b.ascale_y = std::sqrt(b.b * b.b + b.d * b.d);
+		b.ay = wy + y;
+		b.arotation = std::atan2(wc, wa) * RAD;
+		b.ascale_x = std::sqrt(wa * wa + wc * wc);
+		b.ascale_y = std::sqrt(wb * wb + wd * wd);
 		b.ashear_x = 0;
-		b.ashear_y = std::atan2(b.a * b.b + b.c * b.d, b.a * b.d - b.b * b.c) * RAD;
+		b.ashear_y = std::atan2(wa * wb + wc * wd, wa * wd - wb * wc) * RAD;
 		return;
 	}
 	const Bone &par = bones[b.data->parent];
-	float pa = par.a, pb = par.b, pc = par.c, pd = par.d;
+	float pa = par.a, pb = par.b, pc = -par.c, pd = -par.d;
 	float pid = 1 / (pa * pd - pb * pc);
 	float ia = pd * pid, ib = pb * pid, ic = pc * pid, id = pa * pid;
-	const float dx = b.world_x - par.world_x, dy = b.world_y - par.world_y;
+	const float dx = b.world_x - par.world_x, dy = wy + par.world_y;
 	b.ax = dx * ia - dy * ib;
 	b.ay = dy * id - dx * ic;
 	float ra, rb, rc, rd;
 	if (b.inherit == Inherit::OnlyTranslation) {
-		ra = b.a;
-		rb = b.b;
-		rc = b.c;
-		rd = b.d;
+		ra = wa;
+		rb = wb;
+		rc = wc;
+		rd = wd;
 	} else {
 		switch (b.inherit) {
 			case Inherit::NoRotationOrReflection: {
 				const float s = std::fabs(pa * pd - pb * pc) / (pa * pa + pc * pc);
-				const float sa = pa / scale_x, sc = pc / scale_y;
+				const float sa = pa / scale_x, sc = pc / sy;
 				pb = -sc * s * scale_x;
-				pd = sa * s * scale_y;
+				pd = sa * s * sy;
 				pid = 1 / (pa * pd - pb * pc);
 				ia = pd * pid;
 				ib = pb * pid;
@@ -601,7 +611,7 @@ void Skeleton::update_applied(Bone &b) {
 				float r = b.rotation * DEG;
 				const float cs = std::cos(r), sn = std::sin(r);
 				pa = (pa * cs + pb * sn) / scale_x;
-				pc = (pc * cs + pd * sn) / scale_y;
+				pc = (pc * cs + pd * sn) / sy;
 				float s = std::sqrt(pa * pa + pc * pc);
 				if (s > 0.00001f) {
 					s = 1 / s;
@@ -609,7 +619,7 @@ void Skeleton::update_applied(Bone &b) {
 				pa *= s;
 				pc *= s;
 				s = std::sqrt(pa * pa + pc * pc);
-				if (b.inherit == Inherit::NoScale && ((pid < 0) != ((scale_x < 0) != (scale_y < 0)))) {
+				if (b.inherit == Inherit::NoScale && ((pid < 0) != ((scale_x < 0) != (sy < 0)))) {
 					s = -s;
 				}
 				r = PI_F / 2 + std::atan2(pc, pa);
@@ -625,10 +635,10 @@ void Skeleton::update_applied(Bone &b) {
 			default:
 				break;
 		}
-		ra = ia * b.a - ib * b.c;
-		rb = ia * b.b - ib * b.d;
-		rc = id * b.c - ic * b.a;
-		rd = id * b.d - ic * b.b;
+		ra = ia * wa - ib * wc;
+		rb = ia * wb - ib * wd;
+		rc = id * wc - ic * wa;
+		rd = id * wd - ic * wb;
 	}
 	b.ashear_x = 0;
 	b.ascale_x = std::sqrt(ra * ra + rc * rc);
@@ -1274,7 +1284,8 @@ void Skeleton::path_positions(const Attachment &path, const PathData &d, const P
 				extend_point(p - path_length, world.data(), true, out + o);
 				continue;
 			}
-			while (curve < curve_count - 1 && p > lengths[curve]) {
+			// The stored lengths run one past the curve count (the last one is the whole path).
+			while (curve < curve_count && p > lengths[curve]) {
 				curve++;
 			}
 			if (curve == 0) {
@@ -1833,7 +1844,7 @@ int Skeleton::world_vertices(int slot_index, std::vector<float> &out) const {
 namespace {
 
 void mix_value(float &value, float setup, float key, float alpha, MixBlend blend) {
-	if (blend == MixBlend::Replace) {
+	if (blend != MixBlend::Add) {
 		value += (key - value) * alpha;
 	} else {
 		value += (key - setup) * alpha;
@@ -1882,6 +1893,47 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 			fire_events(tl, last_time, time, anim.duration, loop, events);
 			continue;
 		}
+		if (tl.type == TimelineType::PhysicsReset) {
+			// Keys that reset a physics constraint (every active one when the target is -1) as the animation crosses them.
+			const Curve &cv = tl.curve;
+			const int n = cv.frame_count();
+			if (n == 0 || (tl.target >= 0 && !sk.physics[tl.target].active)) {
+				continue;
+			}
+			float from = last_time;
+			if (from > time) {
+				from = -1; // a loop wrapped: the keys after the old time were crossed too, then those up to the new time
+				if (cv.time(n - 1) > last_time) {
+					if (tl.target >= 0) {
+						sk.physics[tl.target].reset(sk.time);
+					} else {
+						for (auto &p : sk.physics) {
+							if (p.active) {
+								p.reset(sk.time);
+							}
+						}
+					}
+				}
+			} else if (from >= cv.time(n - 1)) {
+				continue;
+			}
+			if (time < cv.time(0)) {
+				continue;
+			}
+			const int at = cv.search(from);
+			if (from < cv.time(0) || (at + 1 < n && time >= cv.time(at + 1))) {
+				if (tl.target >= 0) {
+					sk.physics[tl.target].reset(sk.time);
+				} else {
+					for (auto &p : sk.physics) {
+						if (p.active) {
+							p.reset(sk.time);
+						}
+					}
+				}
+			}
+			continue;
+		}
 		if (tl.type == TimelineType::DrawOrder) {
 			if (!discrete || tl.draw_orders.empty()) {
 				continue;
@@ -1901,7 +1953,23 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 			}
 			continue;
 		}
-		if (tl.curve.frame_count() == 0 || time < tl.curve.time(0)) {
+		if (tl.curve.frame_count() > 0 && time < tl.curve.time(0)) {
+			if (tl.type == TimelineType::Attachment && discrete && blend == MixBlend::First) {
+				// Before the first key the lowest track shows the slot's setup attachment, whatever an earlier
+				// frame or a script put there (the game's runtime does the same at a loop wrap).
+				Slot &s = sk.slots[tl.target];
+				if (sk.bones[s.data->bone].active) {
+					const Attachment *a = s.data->attachment.empty() ? nullptr : sk.attachment(s.data->index, s.data->attachment);
+					if (a != s.attachment) {
+						s.deform.clear();
+						s.sequence_index = -1;
+					}
+					s.attachment = a;
+				}
+			}
+			continue;
+		}
+		if (tl.curve.frame_count() == 0) {
 			continue;
 		}
 		const Curve &cv = tl.curve;
@@ -1912,7 +1980,7 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 					break;
 				}
 				float key = b.data->rotation + cv.evaluate(time, 0);
-				if (blend == MixBlend::Replace) {
+				if (blend != MixBlend::Add) {
 					// A full-weight key lands as keyed (the game's engine reads back -206 where a wrapped mix
 					// gave 153); partial weights still take the short way round. DROIDDECK_NATIVE_SPINE_RAW_ROTATE=0
 					// wraps every key as before.
@@ -1997,6 +2065,9 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 			case TimelineType::RGBA2:
 			case TimelineType::RGB2: {
 				Slot &s = sk.slots[tl.target];
+				if (!sk.bones[s.data->bone].active) {
+					break;
+				}
 				const SlotData &sd = *s.data;
 				float v[7];
 				for (int c = 0; c < cv.channels && c < 7; c++) {
@@ -2015,11 +2086,18 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 					mix_color(s.color, sd.color, v[0], v[1], v[2], 1, true, false, alpha, blend);
 					mix_color(s.dark, sd.dark, v[3], v[4], v[5], 1, true, false, alpha, blend);
 				}
+				// A colour the game's runtime sets or adds to is clamped to 0..1 (a bezier overshoots).
+				for (Color *c : { &s.color, &s.dark }) {
+					c->r = std::min(std::max(c->r, 0.0f), 1.0f);
+					c->g = std::min(std::max(c->g, 0.0f), 1.0f);
+					c->b = std::min(std::max(c->b, 0.0f), 1.0f);
+					c->a = std::min(std::max(c->a, 0.0f), 1.0f);
+				}
 				break;
 			}
 			case TimelineType::Deform: {
 				Slot &s = sk.slots[tl.target];
-				if (!s.attachment || s.attachment->timeline_attachment != tl.attachment) {
+				if (!s.attachment || s.attachment->timeline_attachment != tl.attachment || !sk.bones[s.data->bone].active) {
 					break;
 				}
 				// The curve's single channel holds the frame index, so it yields frame + eased fraction.
@@ -2040,6 +2118,9 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 			}
 			case TimelineType::Ik: {
 				IkConstraint &k = sk.ik[tl.target];
+				if (!k.active) {
+					break;
+				}
 				mix_value(k.mix, k.data->mix, cv.evaluate(time, 0), alpha, blend);
 				mix_value(k.softness, k.data->softness, cv.evaluate(time, 1), alpha, blend);
 				if (discrete) {
@@ -2052,6 +2133,9 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 			}
 			case TimelineType::Transform: {
 				TransformConstraint &k = sk.transforms[tl.target];
+				if (!k.active) {
+					break;
+				}
 				const TransformData &d = *k.data;
 				mix_value(k.mix_rotate, d.mix_rotate, cv.evaluate(time, 0), alpha, blend);
 				mix_value(k.mix_x, d.mix_x, cv.evaluate(time, 1), alpha, blend);
@@ -2063,16 +2147,25 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 			}
 			case TimelineType::PathPosition: {
 				PathConstraint &k = sk.paths[tl.target];
+				if (!k.active) {
+					break;
+				}
 				mix_value(k.position, k.data->position, cv.evaluate(time, 0), alpha, blend);
 				break;
 			}
 			case TimelineType::PathSpacing: {
 				PathConstraint &k = sk.paths[tl.target];
+				if (!k.active) {
+					break;
+				}
 				mix_value(k.spacing, k.data->spacing, cv.evaluate(time, 0), alpha, blend);
 				break;
 			}
 			case TimelineType::PathMix: {
 				PathConstraint &k = sk.paths[tl.target];
+				if (!k.active) {
+					break;
+				}
 				mix_value(k.mix_rotate, k.data->mix_rotate, cv.evaluate(time, 0), alpha, blend);
 				mix_value(k.mix_x, k.data->mix_x, cv.evaluate(time, 1), alpha, blend);
 				mix_value(k.mix_y, k.data->mix_y, cv.evaluate(time, 2), alpha, blend);
@@ -2118,7 +2211,7 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 			}
 			case TimelineType::Sequence: {
 				Slot &s = sk.slots[tl.target];
-				if (!s.attachment || s.attachment->timeline_attachment != tl.attachment || !s.attachment->has_sequence) {
+				if (!s.attachment || s.attachment->timeline_attachment != tl.attachment || !s.attachment->has_sequence || !sk.bones[s.data->bone].active) {
 					break;
 				}
 				int i = cv.search(time);
@@ -2399,7 +2492,7 @@ void AnimationState::apply(Skeleton &sk) {
 		if (!e || e->delay > 0) {
 			continue;
 		}
-		apply_entry(e, sk, 1, MixBlend::Replace, true, int(t), pending);
+		apply_entry(e, sk, 1, t == 0 ? MixBlend::First : MixBlend::Replace, true, int(t), pending);
 		e->last_time = e->track_time;
 	}
 }

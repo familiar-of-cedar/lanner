@@ -898,6 +898,20 @@ struct BinaryLoader {
 			for (int k = 0; k < timelines && ok(); k++) {
 				int type = r.byte();
 				int frames = r.count();
+				if (type == 8) {
+					// Reset keys: just the times (no curves).
+					Timeline reset;
+					reset.type = TimelineType::PhysicsReset;
+					reset.target = int(target) - 1;
+					reset.curve.channels = 1;
+					for (int f = 0; f < frames && ok(); f++) {
+						const float t = r.f32();
+						const float zero = 0;
+						reset.curve.add(t, &zero, Curve::STEPPED);
+					}
+					keep(std::move(reset));
+					continue;
+				}
 				r.varint(); // bezier count
 				if (type > 7) {
 					return fail(where + "physics timeline type " + std::to_string(type) + " unknown");

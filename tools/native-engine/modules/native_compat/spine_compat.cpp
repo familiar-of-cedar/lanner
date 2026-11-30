@@ -1319,25 +1319,63 @@ SKEL_FIELD(get_scale_y, set_scale_y, scale_y, 1)
 Rect2 SpineSkeleton::get_bounds() const {
 	Rect2 r;
 	SKEL_OR(r);
+	// What the game's runtime counts, walking the draw order: the drawn region and mesh attachments of active bones,
+	// cut by the clipping attachments as when drawn. Path, point and bounding box attachments are not geometry.
 	bool first = true;
 	std::vector<float> world;
-	// What the game's runtime counts: drawn region and mesh attachments of active bones. Path, point, bounding box
-	// and clipping attachments are not geometry for bounds.
-	for (size_t i = 0; i < sk->slots.size(); i++) {
-		const skel::Slot &slot = sk->slots[i];
-		const skel::Attachment *att = slot.drawn();
-		if (!att || (att->type != skel::AttachmentType::Region && att->type != skel::AttachmentType::Mesh) || !sk->bones[slot.data->bone].active) {
+	skel::Clipper clipper;
+	int clip_end = -1;
+	std::vector<skel::ClipVertex> in, out;
+	std::vector<int> in_ix, out_ix;
+	auto add = [&](float x, float y) {
+		Vector2 p = to_canvas(x, y);
+		if (first) {
+			r = Rect2(p, Vector2());
+			first = false;
+		} else {
+			r.expand_to(p);
+		}
+	};
+	for (int slot_index : sk->draw_order) {
+		const skel::Slot &slot = sk->slots[slot_index];
+		if (!sk->bones[slot.data->bone].active) {
 			continue;
 		}
-		int n = sk->world_vertices(int(i), world);
-		for (int v = 0; v < n; v++) {
-			Vector2 p = to_canvas(world[v * 2], world[v * 2 + 1]);
-			if (first) {
-				r = Rect2(p, Vector2());
-				first = false;
-			} else {
-				r.expand_to(p);
+		const skel::Attachment *att = slot.drawn();
+		if (att && att->type == skel::AttachmentType::Clipping) {
+			if (!clipper.active() && sk->world_vertices(slot_index, world) >= 3) {
+				clipper.begin(world.data(), int(world.size() / 2));
+				clip_end = att->end_slot;
 			}
+			continue;
+		}
+		if (att && (att->type == skel::AttachmentType::Region || att->type == skel::AttachmentType::Mesh)) {
+			const int n = sk->world_vertices(slot_index, world);
+			if (clipper.active()) {
+				static const int quad[6] = { 0, 1, 2, 2, 3, 0 };
+				in.resize(size_t(n));
+				for (int i = 0; i < n; i++) {
+					in[size_t(i)].x = world[size_t(i) * 2];
+					in[size_t(i)].y = world[size_t(i) * 2 + 1];
+				}
+				const bool region = att->type == skel::AttachmentType::Region;
+				if (!region) {
+					in_ix.assign(att->triangles.begin(), att->triangles.end());
+				}
+				out.clear();
+				out_ix.clear();
+				clipper.clip(in, region ? quad : in_ix.data(), region ? 6 : int(in_ix.size()), out, out_ix);
+				for (const skel::ClipVertex &v : out) {
+					add(v.x, v.y);
+				}
+			} else {
+				for (int v = 0; v < n; v++) {
+					add(world[size_t(v) * 2], world[size_t(v) * 2 + 1]);
+				}
+			}
+		}
+		if (clipper.active() && slot_index == clip_end) {
+			clipper.end();
 		}
 	}
 	return r;
@@ -1727,8 +1765,9 @@ RID SpineSprite::_blend_item(int p_run, int p_blend, int p_draw_index, const Ref
 		if (blend_materials[p_blend].is_null()) {
 			Ref<CanvasItemMaterial> m;
 			m.instantiate();
-			// The canvas has no screen blend; additive is the nearest.
-			m->set_blend_mode(p_blend == int(skel::BlendMode::Multiply) ? CanvasItemMaterial::BLEND_MODE_MUL : CanvasItemMaterial::BLEND_MODE_ADD);
+			// The game's own runtime draws a screen slot with the canvas's subtract blend (measured by render-check:
+			// result = backdrop - source), so a screen glow darkens in the game; matched, not corrected.
+			m->set_blend_mode(p_blend == int(skel::BlendMode::Multiply) ? CanvasItemMaterial::BLEND_MODE_MUL : p_blend == int(skel::BlendMode::Screen) ? CanvasItemMaterial::BLEND_MODE_SUB : CanvasItemMaterial::BLEND_MODE_ADD);
 			blend_materials[p_blend] = m;
 		}
 		rs->canvas_item_set_use_parent_material(item, false);
@@ -1959,7 +1998,10 @@ void SpineSprite::_draw_skeleton() {
 	};
 	for (int slot_index : skeleton->draw_order) {
 		draw_slot(slot_index);
-		if (clipper.active() && slot_index == clip_end) {
+		// A clipping slot never ends a clip itself, even when it names itself as the end slot (the clip then
+		// runs to the last slot, as in the game's renderer).
+		const skel::Attachment *drawn = skeleton->slots[slot_index].drawn();
+		if (clipper.active() && slot_index == clip_end && !(drawn && drawn->type == skel::AttachmentType::Clipping)) {
 			clipper.end();
 		}
 		if (order_enabled && !slot_nodes[slot_index].empty()) {

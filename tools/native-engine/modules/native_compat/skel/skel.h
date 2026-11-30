@@ -198,7 +198,7 @@ struct Curve {
 enum class TimelineType {
 	Rotate, Translate, TranslateX, TranslateY, Scale, ScaleX, ScaleY, Shear, ShearX, ShearY,
 	Attachment, RGBA, RGB, Alpha, RGBA2, RGB2, Deform, DrawOrder, Event, Ik, Inherit, Transform, Sequence,
-	PathPosition, PathSpacing, PathMix, PhysicsMix, PhysicsSetting
+	PathPosition, PathSpacing, PathMix, PhysicsMix, PhysicsSetting, PhysicsReset
 };
 
 struct Timeline {
@@ -377,6 +377,7 @@ private:
 
 enum class MixBlend {
 	Replace, // value = current + (key - current) * alpha
+	First, // as Replace; before an attachment timeline's first key the slot returns to its setup attachment
 	Add, // value = current + (key - setup) * alpha
 };
 
