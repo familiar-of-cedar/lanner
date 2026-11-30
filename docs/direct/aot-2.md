@@ -96,7 +96,7 @@ pack's own runtime was not checked for it, D1's item 9); **`deterministic`** fix
 differs); **`bind-to-runtime-version`** turns a build mismatch into a refused image instead of a wrong-ABI crash;
 **NDK r27.3** here (r28.1 is D1's engine NDK; either works for assembling and linking, the images use bionic only for
 `__cxa_*`). **LLVM** (`--llvm`: adds `--llvm` and `llvm-path=<cross>/tools`; `llc`/`opt` ship in the pack) works but is
-a separate arm: 38 s against 3.6 s for `0Harmony.dll`.
+a separate arm: 38 s against 3.6 s for `0Harmony.dll`, 10.6 minutes for the game set.
 
 What to compile: **every assembly the runtime will load from the launch folder**, because normal mode compiles only the
 methods an assembly itself defines (and generics defined in it), so each assembly needs its own image: the 17 game
@@ -143,9 +143,9 @@ functions in `.text` (INFERRED not to matter; not examined for the other three).
 | full | 186 | 0 | 472 MiB (game 225, framework 247) | 327 s | 891 929 methods, 15 078 extra; no JIT possible afterwards |
 | full + interp | 184 | **2: `sts2`, `GodotSharp`** | n/a | n/a | `Assertion at metadata.c:6260 'image == mono_type_get_cmods (cmods_source)->image'`, the compiler aborts; `GodotSharp` also fails with `full,llvmonly`; `full` alone and `interp` alone compile both. Which method triggers it: not found (no symbols in the cross compiler); the generated glue has `modreq(InAttribute)` parameters. A Mono 9.0.23 bug: report upstream or avoid |
 | hybrid | compiles | | | | runtime crashes (section 4) |
-| normal + LLVM, 3 assemblies | 3 | 0 | `0Harmony` 5.4 MiB (6.0 normal), `SmartFormat` 0.32 MiB | 38 s for `0Harmony` | the whole game in LLVM: see the build log note below |
+| normal + LLVM, the 17 game assemblies | 17 | 0 | 58 MiB (`sts2` 29 MiB, `GodotSharp` 19 MiB; normal game set 145 MiB) | 1 255 CPU-s, 637 s wall on 4 jobs (`sts2` 616 s) | `mono_aot_check.py` passes; flag `WITH_LLVM`; never run (not in the probe), and not compared method by method: whether LLVM covers fewer or the same methods is for the census |
 
-LLVM for the whole game: started; see the end of this section for whether it finished.
+LLVM (`--llvm`) is a separate arm: ten times the build time, a smaller image, possibly faster code (INFERRED, no measurement).
 
 Compile time is irrelevant (desktop, once per game version). **On-device compilation:** the cross-compiler packs exist
 for several hosts, **including `linux-arm64`** (`Microsoft.NETCore.App.Runtime.AOT.linux-arm64.Cross.android-arm64` 9.0.23,
