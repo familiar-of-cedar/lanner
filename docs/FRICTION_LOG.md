@@ -121,3 +121,26 @@ Confusion, tool friction and places where the work fought the architecture, as t
   ended OK); the 502/504 "Download failed" retries are from a FEX download in a parallel test group (interleaved output)
   and did not fail it. The only real failure was the single sign-apk test, which is why `group-0.list failed` was printed.
   Locally, test_zram_preload and test_login1 also fail on this desktop (no zram/NetworkManager bus); they passed in CI.
+
+## 2026-11-30, squad D3 (direct/steam-followups), the lab-6 findings
+
+- **The lab's probe bug was a real hazard one level up.** I went looking for "the game's own wrong-slot problem" at the interface-version
+  level (the bridge maps every fetch that differs: all fine), and only the lab log's four odd `Missing interface adapter for X Y` lines made me
+  compare the two `isteamclient.h` files: the client object itself is `SteamClient021` under a library laid out for 023, two slots shorter.
+  Nobody had noticed because the bridge's NULL fallback hid it. Reading the vendor's own error text against the vtable order found it in minutes;
+  grepping the code for "FindOrCreate" would not have.
+- **`IsSteamRunning` was my test suite's barrier.** 146 fire-and-forget round trips "failed" the moment it was cached, because
+  `settle_and_read_trace` used it as "a synchronous call after the one-way ones". A cache in the shim broke a test that relied on the call
+  always reaching the proxy; the barrier is now `GetHSteamUser`, which is not cached. Worth remembering for any future cache.
+- **`wait_exit(pid, 0)` never waits** (a loop of `ms / 10` iterations): my first "trickle" lifecycle test timed out against a proxy that had already
+  exited correctly. Test helpers that take a timeout need a zero case that polls once.
+- **noclobber again** (`>` onto an existing scratch file failed silently inside a `&&` chain) and **`diff` is not a command here** (a shell function
+  that wants a definition file): `command diff`, `>|`.
+- **The proxy had no way to notice a dead game while its serving thread was in a library call.** The anchor's own thread is the only reader of the
+  socket, so a Steam that stalls in `SteamAPI_Shutdown` also stalls the hang-up. A second thread polling a `dup` of the socket for `POLLRDHUP`
+  (no `POLLIN`, so pending requests do not wake it) fixes it; a `dup` also avoids the fd-reuse race of polling the serving thread's own fd.
+- **`droiddeckctl guest` refuses timeouts over 600 s** (lab note) and does not reap detached children: both shaped `lanner-steam-run --detach` (the
+  front process returns once the proxy listens; the supervisor is the proxy's parent so its pid, the one Steam tracks, is reaped by someone who waits).
+- **The suite needs a "has teeth" run for every fix**: I built the old probe and the old proxy source into scratch copies and ran the new tests
+  against them (old probe: `FindOrCreateUserInterface x4`; old proxy: 4 failures: trickle, stuck shutdown twice, client object). That is how the
+  claim "the test fails without the fix" is backed, not by reading the test.

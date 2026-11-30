@@ -1,5 +1,8 @@
 # Lanner Direct, squad D3: real Steamworks for an Android process (steam-1)
 
+> **Updated by `steam-3.md`** (lab-6 follow-ups): the probe, the client object (`SteamClient021` vs the library's 023), the per-frame cache, the launcher
+> `lanner-steam-run`, path translation, the locally answered overlay functions (17, replacing the "2 local" count in section 3) and the UGC argument skew (R3 is fixed).
+
 Slay the Spire 2 (app 2868840, Godot 4.5.1 + C#) running as a bionic arm64 Android process cannot load Valve's
 glibc `libsteam_api.so`. `tools/direct/steam/` builds:
 
