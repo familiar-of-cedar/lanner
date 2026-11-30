@@ -194,9 +194,9 @@ Question: the game's `sts2.dll` references `Steamworks.NET, Version=1.0.0.0` (th
 
 | Branch | Commit | CI run | Result |
 |---|---|---|---|
-| `direct/steam-packing` | `1ea0a05e9` | 46362435017 (Direct engine build), 46362435069 (Direct Steam shim and proxy) | see the end-of-work note in the issue; the Steam run is green |
-| `direct/engine` (= steam-packing fast-forwarded + the asset wiring) | see `git log` | see the end-of-work note in the issue | |
-| `direct/integration` (= `direct/engine` + `direct/input`) | see `git log` | see the end-of-work note in the issue | compiles the Android library with D4's `input_same_frame.py` |
+| `direct/steam-packing` | `1ea0a05e9` | 46362435017 (Direct engine build, all jobs), 46362435069 (Direct Steam shim and proxy) | both green |
+| `direct/engine` (steam-packing fast-forwarded, then the asset wiring) | `28824b07c` | 46364648151 (Direct engine build) | green: engine, aar, kit, host compile + unit tests + asset assertions, desktop C# run. The run before it (46363648978) failed only on a Maven Central 429 while resolving test dependencies, after the compile and asset checks had passed |
+| `direct/integration` (`direct/engine` + `direct/input`) | `49a704b18` | 46363858848 (Direct engine build) | green: the Android library compiled with D4's `input_same_frame.py` applied (engine step, aar, host tests); the desktop job too |
 
 `direct/integration` exists because `direct/input` is not part of `direct/engine`: merging it raised conflicts in
 `Experiments.kt`, `ExperimentsTest.kt`, `droiddeck-game-env`, `docs/FRICTION_LOG.md` and `docs/direct/interfaces.md`, all
