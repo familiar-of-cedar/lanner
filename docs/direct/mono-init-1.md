@@ -276,13 +276,18 @@ it is.
   explicit property wins; `DROIDDECK_DIRECT_PREINIT=0` composes an empty one.
 - **Engine workflow:** the kit artifact contains the assembly; the desktop job's composed folder names it and the C#
   bench still runs on CoreCLR with it.
+- **CI runs (green):** Direct pre-init 46403077923 (723dca235); Direct engine build 46408563003 (43bc33668: Android
+  engine, aar and kit with the assembly; host compile and unit tests; desktop C# run on CoreCLR with the hook named);
+  Direct Steam shim and proxy 46403077615 (it watches `compose.py`). Two infrastructure flakes on the way (Maven
+  Central 429 in the aar step and in the host job, re-run with `--failed`) and one mistake of mine in a CI assertion
+  (friction log).
 - **Local only, against the owner's copy:** `run_tests.sh OUT <data folder>` (sections 2.2, 3.3, 4.2), and with
   `ENGINE=` and `KIT=` the engine probe (2.3). Run on Mono 9.0.23 (`MONO_FW=`): 0 failures.
 
 ## 7. For the lab
 
-1. APK: "Build APK" dispatched on `direct/mono-init` with `direct_engine_run` = this branch's Direct engine build
-   (run ids in the issue comment). Nothing to push by hand: the assembly is in the kit inside the APK.
+1. APK: "Build APK" run 46411151631, dispatched on `direct/mono-init` (43bc33668) with `direct_engine_run=46408563003`
+   (its result is in the issue #14 comment). Nothing to push by hand: the assembly is in the kit inside the APK.
 2. Launch as in lab 6, no new switch. Expect in logcat (`adb logcat -s DirectPreInit`) the six lines of 4.1, and in
    `direct.properties` of the launch folder `STARTUP_HOOKS=Lanner.Direct.PreInit`.
 3. If the game still dies in `ModelDb.Init`: the type in the `TypeInitializationException` and whether the
