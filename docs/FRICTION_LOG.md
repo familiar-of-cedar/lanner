@@ -92,3 +92,7 @@ Things that cost time or fought the tools while working. Newest last.
   when the bar had shrunk to its left (0.311).
 - The phone heats much faster than on the container path: 30 C to 40 C (thermal status 2) in 25 minutes of menus and two fights
   with the Steam session up behind Direct; cooling needs the session stopped.
+- Arm 2 as specified (Swappy off, `DROIDDECK_DIRECT_REFRESH_HZ=120`) still ran at 60 fps: at the real menu the game applies its
+  own `fps_limit` 60 from `settings.save`; lab 5's 120 was measured at the Steam error dialog, before settings load. The 120 arm
+  needed `fps_limit` 120 in the copy's `settings.save` (put back afterwards).
+- `set -- $r` does not split in this zsh, so a "tap the switch" line silently did nothing; pass coordinates literally.
