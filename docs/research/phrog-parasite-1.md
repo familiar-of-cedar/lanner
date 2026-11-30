@@ -24,7 +24,7 @@ measured. No game data or imagery is in this repository; screenshots, extracted 
 `AnimationState::apply` (tools/native-engine/modules/native_compat/skel/skel.cpp) starts every pass from the setup pose for
 bones, slot colours and constraint mixes (`reset_to_setup`), but did **not** reset slot attachments, deform, sequence frames
 or the draw order. Anything an animation set in those therefore stayed after the animation was replaced. After `attack`
-ended and `idle_loop` took over (the game queues it), the bones of `extender` were back at setup (they are not keyed by
+ended and `idle_loop` took over (INFERRED that the game queues it; any replacement shows the same), the bones of `extender` were back at setup (they are not keyed by
 `idle_loop`) while the slot kept `worm 7`: a worm drawn at the unposed place.
 
 The game's own runtime (spine-godot 4.2, `libspine_godot` from the install, run headless with the game's stock engine) does
