@@ -617,5 +617,23 @@ class FrameCapAndPowerTest(unittest.TestCase):
         self.assertEqual(benchlib.parse_arm("cap:40 zram-game-late")["cap"], 40)
 
 
+class SweepTest(unittest.TestCase):
+    def test_profiles(self):
+        rows = {30: {"over_1p5x_pct": 0.2, "press_p50_ms": 110.0, "over50_per_min": 4, "watts": 2.0},
+                60: {"over_1p5x_pct": 0.5, "press_p50_ms": 92.0, "over50_per_min": 9, "watts": 3.0},
+                40: {"over_1p5x_pct": 3.0, "press_p50_ms": 95.0, "over50_per_min": 2, "watts": 2.4},
+                120: {"over_1p5x_pct": 0.8, "press_p50_ms": 88.0, "over50_per_min": 12, "watts": 4.5}}
+        out = benchlib.choose_profiles(rows)
+        self.assertEqual(out["performance"], 120)
+        self.assertEqual(out["battery"], 60)
+        self.assertIsNone(benchlib.choose_profiles({30: {"over_1p5x_pct": 5.0, "press_p50_ms": 1.0}})["performance"])
+
+    def test_row_means(self):
+        fights = [{"frames": {"animation": {"over_1p5x_pct": 1.0, "p99": 40.0}}, "power": {"total_w": 3.0}},
+                  {"frames": {"animation": {"over_1p5x_pct": 3.0, "p99": 44.0}}, "latency": {"toScreen": {"p50Ms": 90.0}}}]
+        row = benchlib.sweep_row(fights)
+        self.assertEqual((row["over_1p5x_pct"], row["watts"], row["press_p50_ms"], row["fights"]), (2.0, 3.0, 90.0, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

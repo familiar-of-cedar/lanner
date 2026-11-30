@@ -587,8 +587,15 @@ class Bench:
         process.stdin.write((POWER_CONFIG % {"duration_ms": seconds * 1000}).encode())
         process.stdin.close()
         self.power_process = process
+        self.power_started_ms = self.phone_ms()
 
-    def power_finish(self, tag: str) -> dict | None:
+    def power_stop(self) -> None:
+        """End the capture at the fight window's end (SIGINT makes perfetto flush and exit) so the trailing idle
+        seconds are not in the average; left to its duration when a full Perfetto trace is running too."""
+        if getattr(self, "power_process", None) is not None and not self.args.with_perfetto:
+            self.sh("pkill -INT -x perfetto")
+
+    def power_finish(self, tag: str, window_start_ms: int | None = None) -> dict | None:
         process = getattr(self, "power_process", None)
         if process is None:
             return None
@@ -602,10 +609,11 @@ class Bench:
         self.sh(f"rm -f {remote}")
         if not local.exists() or not TRACE_PROCESSOR:
             return None
-        query = ("select t.name as n, min(c.ts) as t0, max(c.ts) as t1, "
-                 "(select value from counter where track_id=t.id order by ts limit 1) as e0, "
-                 "(select value from counter where track_id=t.id order by ts desc limit 1) as e1 "
-                 "from counter c join counter_track t on c.track_id=t.id where t.name like 'power.rails.%' group by t.id")
+        head_ns = int(max(0, (window_start_ms - self.power_started_ms) / 1000.0 - 0.5) * 1e9) if window_start_ms else 0
+        query = ("with r as (select id, name from counter_track where name like 'power.rails.%'), "
+                 "z as (select min(ts) as m from counter where track_id in (select id from r)) "
+                 f"select r.name as n, min(c.ts) as t0, max(c.ts) as t1, min(c.value) as e0, max(c.value) as e1 "
+                 f"from counter c join r on c.track_id=r.id, z where c.ts >= z.m + {head_ns} group by r.id")
         out = subprocess.run([str(TRACE_PROCESSOR[-1]), "-q", "/dev/stdin", str(local)], input=query, capture_output=True,
                              text=True, timeout=120).stdout
         rows = []
@@ -1067,6 +1075,7 @@ class ScreenBench(Bench):
         self.offline: dict | None = None
         self.restored_files: list[dict] = []
         self.ours = False
+        self.session_local: str | None = None
         self.cap: int | None = None
         self.cap_log: list[dict] = []
 
@@ -1103,7 +1112,7 @@ class ScreenBench(Bench):
             "route_owner_before": getattr(self, "route_owner_before", None),
             "pushes": {item["guest_path"]: item["sha256_pushed"] for item in self.pushed}, "pushed": self.pushed,
             "launches": self.launches, "rep_in_launch": self.rep_in_launch, "launched_local": self.launched_local,
-            "cap": self.cap, "preflight": pre,
+            "cap": self.cap, "session_local": self.session_local, "preflight": pre,
         }
         SCREEN_MARKER.write_text(json.dumps(marker, indent=1))
 
@@ -1117,6 +1126,7 @@ class ScreenBench(Bench):
         self.rep_in_launch = int(marker.get("rep_in_launch") or 0)
         self.launched_local = marker.get("launched_local")
         self.cap = marker.get("cap")
+        self.session_local = marker.get("session_local")
 
     def game_running(self, state: dict | None = None) -> bool:
         focus = ((state or self.ctl("state")).get("session") or {}).get("focus") or {}
@@ -1279,6 +1289,7 @@ class ScreenBench(Bench):
             self.sampling = True
 
     def start_steam(self, pre: dict) -> None:
+        self.session_local = self.sh("date '+%F %T'").strip()
         super().start_steam(pre)
         self.lmk_stream = True
 
@@ -1470,6 +1481,7 @@ class ScreenBench(Bench):
         start = self.phone_ms()
         self.play_script(script)
         end = self.phone_ms()
+        self.power_stop()
         self.phase("capture-finish", index)
         after_counts = self.game_counts()
         thermal = self.ctl("thermal")
@@ -1480,7 +1492,7 @@ class ScreenBench(Bench):
         if args.with_pacing:
             record["pacing"] = self.pacing_finish()
         if args.with_power:
-            record["power"] = self.power_finish(f"rep{index}")
+            record["power"] = self.power_finish(f"rep{index}", start)
         if args.with_perfetto:
             trace = self.perfetto_finish()
             if trace:
@@ -1510,7 +1522,7 @@ class ScreenBench(Bench):
             if os.path.isfile(path) and os.path.getsize(path) < 16 * 1024 * 1024:
                 with open(path, errors="replace") as handle:
                     text = handle.read()
-                lines = [line for line in text.splitlines() if "offline" in line]
+                lines = [line for line in text.splitlines() if "offline" in line or "LogOnResponse" in line]
                 if lines:
                     texts.append("\n".join(lines))
         return texts
@@ -1615,7 +1627,7 @@ class ScreenBench(Bench):
             if not self.args.stop_after:
                 self.phase("log-pull")
                 self.ctl("logs", "latest", str(self.dir / "logs"), timeout=300, check=True)
-                self.offline = benchlib.offline_evidence(self.archive_texts(), self.launched_local)
+                self.offline = benchlib.offline_evidence(self.archive_texts(), self.launched_local, session_local=self.session_local)
                 if not self.offline["ok"]:
                     raise Abort(f"offline evidence in the session's logs: {self.offline['problems']}: rule 1")
         except Abort as error:
@@ -1643,9 +1655,10 @@ class ScreenBench(Bench):
                 if (self.dir / "logs").exists():
                     os.replace(self.dir / "logs", self.dir / "logs-live")
                 self.teardown()
+                self.restore_cap()
                 SCREEN_MARKER.unlink(missing_ok=True)
                 if self.offline is None:
-                    self.offline = benchlib.offline_evidence(self.archive_texts(), self.launched_local)
+                    self.offline = benchlib.offline_evidence(self.archive_texts(), self.launched_local, session_local=self.session_local)
             else:
                 self.stop_background()
                 self.save_marker(pre)
@@ -1764,6 +1777,77 @@ def run_confirm(args: argparse.Namespace) -> int:
     return 0 if failure is None else 1
 
 
+def run_sweep(args: argparse.Namespace) -> int:
+    """--mode sweep: the frame caps in --caps, each a screen arm with latency and power, in --rounds rounds with the
+    order rotated each round (drift and heat do not favour one cap). Reports per cap pacing against the cap, press-to-screen,
+    frames over 50 ms and watts, and picks the Performance and Battery caps by benchlib.choose_profiles."""
+    top = OUT_ROOT / args.name
+    if top.exists() and any(top.iterdir()):
+        print(f"{top} already has files: pick another --name", file=sys.stderr)
+        return 2
+    top.mkdir(parents=True, exist_ok=True)
+    caps = [int(part) for part in args.caps.split(",")]
+    fights: dict[int, list[list[dict]]] = {cap: [] for cap in caps}
+    runs, failure = [], None
+    started = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for round_no in range(args.rounds):
+        order = caps[round_no % len(caps):] + caps[:round_no % len(caps)]
+        for cap in order:
+            arm_args = copy.copy(args)
+            arm_args.mode, arm_args.name = "screen", f"{args.name}/r{round_no + 1:02d}-c{cap}"
+            arm_args.fps_cap, arm_args.with_power, arm_args.stop_after, arm_args.no_results_row = cap, True, False, True
+            code = ScreenBench(arm_args).run()
+            summary = json.loads((OUT_ROOT / arm_args.name / "summary.json").read_text())
+            runs.append(arm_args.name)
+            if code != 0:
+                failure = f"{arm_args.name}: {summary.get('failure')}"
+                break
+            fights[cap].append([rep for rep in summary["reps"] if not rep["warmup"]])
+            row = benchlib.sweep_row(fights[cap][-1])
+            print(f"round {round_no + 1} cap {cap}: over 1.5x {row['over_1p5x_pct']} %, p99/target {row['p99_over_target']}, "
+                  f"press p50 {row['press_p50_ms']} ms, {row['watts']} W", flush=True)
+        if failure:
+            break
+    if not args.keep_running:
+        stop_args = copy.copy(args)
+        stop_args.mode, stop_args.name = "screen", f"{args.name}/stop"
+        if ScreenBench(stop_args).stop_only() != 0:
+            failure = failure or "the kept session could not be stopped"
+    flat = lambda groups: [fight for group in groups for fight in group]
+    rows = {cap: benchlib.sweep_row(flat(fights[cap])) for cap in caps if fights[cap]}
+    profiles = benchlib.choose_profiles(rows)
+    intervals = {}
+    performance, battery = profiles.get("performance"), profiles.get("battery")
+    if performance and battery and performance != battery:
+        for metric, scale, path in (("press_p50_ms", "log", ("latency", "toScreen", "p50Ms")), ("over50_per_min", "log1p", ("frames", "animation", "over50_per_min")),
+                                    ("watts", "log", ("power", "total_w"))):
+            def vals(cap):
+                out = []
+                for group in fights[cap]:
+                    values = []
+                    for fight in group:
+                        value = fight
+                        for key in path:
+                            value = value.get(key) if isinstance(value, dict) else None
+                        if value is not None:
+                            values.append(value)
+                    out.append(values)
+                return out
+            a, b = vals(performance), vals(battery)
+            if a and b and all(a) and all(b) and len(a) == len(b):
+                intervals[metric] = benchlib.bootstrap_diff_ci(a, b, seed=args.seed, scale=scale)
+    summary = {"mode": "sweep", "name": args.name, "started_utc": started, "caps": caps, "rounds": args.rounds, "reps_per_arm": args.reps,
+               "ok": failure is None, "failure": failure, "runs": runs, "rows": {str(cap): row for cap, row in rows.items()},
+               "profiles": profiles, "battery_vs_performance": intervals, "rule": "clean = under 1 % of frames over 1.5x the cap's interval; "
+               "Performance = best press-to-screen among clean caps; Battery = lowest watts among clean caps within 10 ms of Performance and no more frames over 50 ms a minute"}
+    (top / "summary.json").write_text(json.dumps(summary, indent=1))
+    print(f"{'cap':>4} {'over1.5x%':>9} {'p99/tgt':>8} {'p99 ms':>7} {'press p50':>9} {'>50ms/min':>9} {'watts':>6}")
+    for cap, row in rows.items():
+        print(f"{cap:>4} {row['over_1p5x_pct']:>9} {row['p99_over_target']:>8} {row['anim_p99_ms']:>7} {row['press_p50_ms']:>9} {row['over50_per_min']:>9} {row['watts']}")
+    print(f"sweep: ok={failure is None} profiles {profiles} | {top}/summary.json", flush=True)
+    return 0 if failure is None else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scenario", choices=("menu", "fight"), required=True)
@@ -1780,7 +1864,7 @@ def main() -> int:
     parser.add_argument("--xcheck", action="store_true", help="fight: also record the screen during two real flicks (needs ffmpeg here)")
     parser.add_argument("--keep-config", action="store_true", help="leave the route and switches as this run set them")
     parser.add_argument("--no-results-row", action="store_true")
-    parser.add_argument("--mode", choices=("full", "screen", "confirm"), default="full",
+    parser.add_argument("--mode", choices=("full", "screen", "confirm", "sweep"), default="full",
                         help="full: one launch, one measured window, everything captured (the default). screen: repeat the fight in a "
                              "kept session. confirm: A/B pairs of screen arms with a stopping rule")
     parser.add_argument("--reps", type=int, default=3, help="screen/confirm: measured fights per arm")
@@ -1808,6 +1892,8 @@ def main() -> int:
                              "0.052 is 5.3 %%); 0 turns that check off")
     parser.add_argument("--seed", type=int, default=benchlib.CONFIRM_SEED)
     parser.add_argument("--keep-running", action="store_true", help="confirm: leave the last arm's session up")
+    parser.add_argument("--caps", default="30,40,60,120", help="sweep: the frame caps, comma separated")
+    parser.add_argument("--rounds", type=int, default=2, help="sweep: rounds of all caps")
     args = parser.parse_args()
     if not args.serial:
         parser.error("--serial or ANDROID_SERIAL is required")
@@ -1831,6 +1917,12 @@ def main() -> int:
         parser.error(str(error))
     args.latency_count = args.with_latency
     args.noise_sd = args.noise_sd or None
+    if args.mode == "sweep":
+        if args.with_latency < 1:
+            parser.error("--mode sweep needs --with-latency N")
+        if args.path != "native":
+            parser.error("--mode sweep is native only")
+        return run_sweep(args)
     if args.mode == "confirm":
         if args.push_file or args.restore_pushed or args.stop:
             parser.error("--mode confirm takes switches and env lines, not pushed files")

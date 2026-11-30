@@ -793,10 +793,14 @@ def script_seconds(steps: list[dict], press_s: float = 0.1, check_s: float = 0.9
     return round(total, 1)
 
 
-def offline_evidence(texts: list[str], launched_local: str | None = None, slack_s: int = 120) -> dict:
+def offline_evidence(texts: list[str], launched_local: str | None = None, slack_s: int = 120,
+                     session_local: str | None = None) -> dict:
     """From a pulled session archive: Lanner's own setting line (`steam_offline=true`), Steam's last `Start offline - N`
     and its `[date time] User is offline` lines, the last of which must not be older than the game launch
-    (launched_local, the phone's `date '+%F %T'` at the launch request; Steam's logs keep earlier sessions)."""
+    (launched_local, the phone's `date '+%F %T'` at the launch request; Steam's logs keep earlier sessions). Steam
+    writes `User is offline` when the client starts, not at each game launch: when the game was relaunched inside
+    one session, pass session_local (the phone's time at the session's Steam start) and the line must be no older
+    than that. Any `LogOnResponse` line (a logon that reached the servers) fails the evidence."""
     joined = "\n".join(texts)
     setting = re.findall(r"^steam_offline=(\w+)", joined, re.M)
     start = re.findall(r"Start offline - (\d)", joined)
@@ -808,12 +812,16 @@ def offline_evidence(texts: list[str], launched_local: str | None = None, slack_
         problems.append(f"Steam's last 'Start offline' line: {start[-1] if start else 'none'}")
     if not users:
         problems.append("no 'User is offline' line")
-    elif launched_local:
-        limit = datetime.datetime.strptime(launched_local, "%Y-%m-%d %H:%M:%S") - datetime.timedelta(seconds=slack_s)
+    elif session_local or launched_local:
+        reference = session_local or launched_local
+        limit = datetime.datetime.strptime(reference, "%Y-%m-%d %H:%M:%S") - datetime.timedelta(seconds=slack_s)
         if datetime.datetime.strptime(users[-1], "%Y-%m-%d %H:%M:%S") < limit:
-            problems.append(f"the last 'User is offline' line ({users[-1]}) is older than the game launch ({launched_local})")
+            problems.append(f"the last 'User is offline' line ({users[-1]}) is older than the "
+                            f"{'session start' if session_local else 'game launch'} ({reference})")
+    if "LogOnResponse" in joined:
+        problems.append("a LogOnResponse line: Steam logged on to its servers")
     return {"setting": setting[-1] if setting else None, "start_offline_last": start[-1] if start else None,
-            "user_is_offline_last": users[-1] if users else None, "launched_local": launched_local,
+            "user_is_offline_last": users[-1] if users else None, "launched_local": launched_local, "session_local": session_local,
             "ok": not problems, "problems": problems}
 
 
@@ -1134,3 +1142,44 @@ def rails_power(rows: list[tuple[str, float, float, int, int]]) -> dict:
             continue
         per[rail] = (e1 - e0) / 1e6 / seconds
     return {"total_w": round(sum(per.values()), 3), "rails_w": {key: round(value, 3) for key, value in sorted(per.items())}}
+
+
+def sweep_row(fights: list[dict]) -> dict:
+    """One cap's fights (rep summaries: "frames", "latency", "power") -> the numbers the profile rule reads."""
+    def pick(path):
+        out = []
+        for fight in fights:
+            value = fight
+            for key in path:
+                value = value.get(key) if isinstance(value, dict) else None
+            if value is not None:
+                out.append(float(value))
+        return out
+    mean = lambda values: round(sum(values) / len(values), 3) if values else None
+    columns = {"over_1p5x_pct": ("frames", "animation", "over_1p5x_pct"), "p99_over_target": ("frames", "animation", "p99_over_target"),
+               "anim_p99_ms": ("frames", "animation", "p99"), "anim_fps": ("frames", "animation", "fps"),
+               "over50_per_min": ("frames", "animation", "over50_per_min"), "press_p50_ms": ("latency", "toScreen", "p50Ms"),
+               "watts": ("power", "total_w")}
+    row = {"fights": len(fights)}
+    for name, path in columns.items():
+        values = pick(path)
+        row[name] = mean(values)
+        row[name + "_values"] = values
+    return row
+
+
+def choose_profiles(rows: dict[int, dict], clean_pct: float = 1.0, latency_slack_ms: float = 10.0) -> dict:
+    """Performance: among caps with clean pacing, the best press-to-screen (ties within 1 ms go to the higher cap), power ignored.
+    Battery: the lowest-watt cap with clean pacing, press-to-screen within latency_slack_ms of Performance's and no more
+    frames over 50 ms a minute than Performance. rows: {cap: sweep_row}."""
+    clean = {cap: row for cap, row in rows.items() if row.get("over_1p5x_pct") is not None and row["over_1p5x_pct"] < clean_pct
+             and row.get("press_p50_ms") is not None}
+    if not clean:
+        return {"performance": None, "battery": None, "why": "no cap has clean pacing and a latency figure"}
+    best = min(row["press_p50_ms"] for row in clean.values())
+    performance = max(cap for cap, row in clean.items() if row["press_p50_ms"] <= best + 1.0)
+    reference = rows[performance]
+    fits = [cap for cap, row in clean.items() if row["press_p50_ms"] <= reference["press_p50_ms"] + latency_slack_ms
+            and (row.get("over50_per_min") or 0) <= (reference.get("over50_per_min") or 0) and row.get("watts") is not None]
+    battery = min(fits, key=lambda cap: (clean[cap]["watts"], cap)) if fits else None
+    return {"performance": performance, "battery": battery, "why": "ok" if battery else "no cap fits the battery rule"}
