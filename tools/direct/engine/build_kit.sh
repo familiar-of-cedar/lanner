@@ -32,6 +32,11 @@ find "$S/publish" -maxdepth 1 -type f ! -name 'DirectKit*' ! -name '*.pdb' ! -na
 mkdir -p "$S/preinit" && cp "$HERE"/../mono-init/preinit/*.cs "$HERE"/../mono-init/preinit/*.csproj "$S/preinit/"
 ( cd "$S/preinit" && "$DOTNET" build Lanner.Direct.PreInit.csproj -c Release -o "$S/preinit/out" -v q ) | tail -3
 cp "$S/preinit/out/Lanner.Direct.PreInit.dll" "$OUT/"
+# The input buffer (tools/direct/mono-init/inputfeel, GPLv3, no game code, docs/direct/input-3.md): in every kit, a
+# startup hook only when the host's input-buffer switch names it.
+mkdir -p "$S/inputfeel" && cp "$HERE"/../mono-init/inputfeel/*.cs "$HERE"/../mono-init/inputfeel/*.csproj "$S/inputfeel/"
+( cd "$S/inputfeel" && "$DOTNET" build Lanner.Direct.InputFeel.csproj -c Release -o "$S/inputfeel/out" -v q ) | tail -3
+cp "$S/inputfeel/out/Lanner.Direct.InputFeel.dll" "$OUT/"
 python3 - "$OUT" "$RID" "$flavor" "$S/publish" <<'PY'
 import hashlib, json, os, sys
 out, rid, flavor, pub = sys.argv[1:5]
@@ -51,9 +56,12 @@ for n in names:
     h.update(n.encode()); h.update(open(os.path.join(out, n), "rb").read())
 preinit = "Lanner.Direct.PreInit.dll"
 assert preinit in names, "no pre-init assembly in the kit"
+feel = "Lanner.Direct.InputFeel.dll"
+assert feel in names, "no input-buffer assembly in the kit"
 json.dump({"rid": rid, "flavor": flavor, "runtime_library": runtime, "runtime_pack": ver, "files": len(names),
            "sha256": h.hexdigest(), "preinit": preinit,
-           "preinit_sha256": hashlib.sha256(open(os.path.join(out, preinit), "rb").read()).hexdigest()},
+           "preinit_sha256": hashlib.sha256(open(os.path.join(out, preinit), "rb").read()).hexdigest(),
+           "input_feel": feel, "input_feel_sha256": hashlib.sha256(open(os.path.join(out, feel), "rb").read()).hexdigest()},
           open(os.path.join(out, "kit.json"), "w"), indent=1)
 print("build_kit:", rid, flavor, runtime, ver, len(names), "files")
 assert runtime, "no runtime library in the kit"

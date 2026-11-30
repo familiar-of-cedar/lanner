@@ -327,3 +327,33 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - **Merging four squads' tests files is a text problem, not a logic problem, when the squads append.** test_main.cpp conflicted only because both added a block after the same function; the one trap was the shared tail (`reset_proxy_env(); }`) that git had placed after the second block. Reading the three marker lines and the shared tail took longer than the merge.
 - **The pacing squad's APK run (46462793029) failed on `toomanyrequests` from `public.ecr.aws`** (Debian image for the component preloads, five attempts), not on code; their doc's section 11 was a placeholder and section 8 pointed at a table that did not exist. Both written in `pacing-1.md` now. Docker Hub and ECR rate limits are the commonest reason an otherwise green branch has no APK: re-run `--failed` after a few minutes.
 - **A stall watchdog that cannot tell a pause from a hang will produce false dumps.** The activity was never logged on pause/resume; `onPause`/`onResume` now log a line so `stall.txt` can be read against it. A watchdog fed from the engine's frame counter alone cannot know; the cheap fix is to log the lifecycle next to it, the better one (not done) is a pause hook in the engine patch.
+
+## Input feel: timing log and input buffer (squad "inputfeel", branch input/feel, 2026-11-30)
+
+- **The brief's picture of the game's gates was half right, and the half that was wrong decided the design.** It (and batched-driver.md) said a
+  press is dropped "while a gate is closed" and that a second End Turn un-ends the turn. Reading one level further: the card holder answers A with
+  a *deferred* call, the selection node lives to the end of the frame it was freed in, and the end-turn button disables itself (and its hotkey) at
+  the first press in single-player. So presses are lost when two share a frame, the un-end is multiplayer only, and a buffer has to pace by frames
+  and keep pairs, not wait on turn gates. A day of "hold until the gate opens" would have built the wrong thing. Cost: two hours of reading.
+- **`PlayerActionsDisabled` is set when the end-turn action runs, not when End Turn is pressed** (it is queued behind the cards). The earlier
+  note says "the moment End Turn is pressed"; the game takes card presses after End Turn until the cards before it have resolved.
+- **CoreCLR runs no startup hook under hostfxr hosting** either (`hostfxr_initialize_for_runtime_config` and `..._for_dotnet_command_line` with
+  `load_assembly_and_get_function_pointer`), from the environment or the runtimeconfig; the mono-init squad had found it for `coreclr_create_delegate`.
+  `tools/native-engine/r2r-check/fxrhost.py` plus a ten-line hook settles it in two minutes. The container path has no managed entry of ours without
+  an engine patch.
+- **No `dotnet` on PATH on this box**; the SDK is `~/projects/droiddeck/output/direct/engine/dotnet/dotnet` (set `DOTNET_ROOT` too).
+- **A startup hook that references GodotSharp at compile time is a trap twice**: Mono asserts if the hook class touches an engine type early (noted
+  before), and hostfxr would give a second assembly its own load context. Reflection by name avoids both and needs no GodotSharp in CI; the price is
+  unreadable glue. `Type.GetMethod(name, types)` is ambiguous for `Node.GetChild` (there is a generic `GetChild<T>` with the same parameters).
+- **The simulation found three rule breaks the design review had not**: a burst given up half way lets the next press act in the wrong role; a
+  quiet period measured in wall time ends inside a long frame; a whole-millisecond clock against a float one. Each showed up within 30000 runs and
+  none in the first 1000 of the first seed. Thousands of cases was the right order.
+- **The engine probe could prove "hidden" and "delivered" on the real game only because the game's Steam dialog quits on A**: a dropped select must
+  leave the game running and a delivered one must end it. The bench squad's "first run quit the game" friction entry was the test.
+- **`DROIDDECK_NATIVE_LOG_TIME` does nothing on Android** (already in this log, found again): the join of the input log with card lines on Direct
+  needs `adb logcat -v monotonic`, which the analysis tool now reads.
+- **The share bundle walks the whole session folder**, so "its own file in the session's log folder" and "never in shared logs" contradict each
+  other until the collector has an exclusion list; three callers (share, enhanced share, the agent's log pull) go through one function, luckily.
+- zsh: `python3 - <<'EOF'` edits with `assert s.count(old)==1` were the safe way to patch files here; noclobber never bit because nothing was redirected
+  onto an existing file. `cp -r . dest` from inside the source folder copies into itself when dest is inside it.
+

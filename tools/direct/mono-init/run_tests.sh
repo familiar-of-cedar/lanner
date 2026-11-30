@@ -24,10 +24,15 @@ mkdir -p "$OUT/logs" "$OUT/src"
 
 # ---- build (from a copy, so the tree gets no bin/obj) ----
 command rm -rf "$OUT/src" "$OUT/harness" "$OUT/synthetic"; mkdir -p "$OUT/src"
-command cp -r "$HERE/preinit" "$HERE/harness" "$HERE/synthetic" "$HERE/monopack" "$OUT/src/"
+command cp -r "$HERE/preinit" "$HERE/harness" "$HERE/synthetic" "$HERE/monopack" "$HERE/inputfeel" "$OUT/src/"
 build() { ( cd "$OUT/src/$1" && "$DOTNET" build "$2" -c Release -o "$OUT/$1" -v q > "$OUT/logs/build-$1.log" 2>&1 ) || { tail -20 "$OUT/logs/build-$1.log"; exit 1; }; }
 build harness Harness.csproj
 build synthetic Synthetic.csproj
+build inputfeel Lanner.Direct.InputFeel.csproj
+( cd "$OUT/src/inputfeel/sim" && "$DOTNET" build Sim.csproj -c Release -o "$OUT/inputfeel-sim" -v q > "$OUT/logs/build-inputfeel-sim.log" 2>&1 ) || { tail -20 "$OUT/logs/build-inputfeel-sim.log"; exit 1; }
+FEEL=$OUT/inputfeel/Lanner.Direct.InputFeel.dll
+test -f "$FEEL"
+command cp -f "$FEEL" "$OUT/harness/"     # next to the harness, so Mono finds it by simple name as it does in a launch folder
 PREINIT=$OUT/harness/Lanner.Direct.PreInit.dll
 test -f "$PREINIT"
 cc -O1 -Wall -o "$OUT/host" "$HERE/host.c" -ldl
@@ -144,6 +149,31 @@ has s-plan "eager Fight Synthetic.AntFight needs Beast:Ant$"
 has s-plan "eager Beast Synthetic.Maker needs Beast:Zap$"
 hasnot s-plan "eager Orb"
 hasnot s-plan "unknown"
+
+echo "== 9. the input buffer (docs/direct/input-3.md): its rules against the model of the game's gates, and the hook's switch"
+SIM_RUNS=${SIM_RUNS:-20000}
+"$DOTNET" "$OUT/inputfeel-sim/InputFeelSim.dll" "$SIM_RUNS" 1 > "$OUT/logs/f-sim-coreclr.log" 2>&1 || true
+"$OUT/host" "$MONO_FW/libcoreclr.so" "$MONO_FW" "$OUT/inputfeel-sim/InputFeelSim.dll" 3000 5 > "$OUT/logs/f-sim-mono.log" 2>&1 || true
+grep -h "inputfeel-sim:" "$OUT/logs/f-sim-coreclr.log" | cut -c1-240
+grep -h "inputfeel-sim: \(runs with\|PASS\|FAIL\)" "$OUT/logs/f-sim-mono.log" | sed 's/^/mono: /'
+has f-sim-coreclr "inputfeel-sim: $SIM_RUNS bursts"
+has f-sim-coreclr "inputfeel-sim: runs with a violated rule (buffer on): 0$"
+has f-sim-coreclr "inputfeel-sim: PASS"
+hasnot f-sim-coreclr "VIOLATION"
+has f-sim-mono "inputfeel-sim: 3000 bursts"
+has f-sim-mono "inputfeel-sim: PASS"
+# the shipping assembly as a startup hook: silent and idle unless its switch is 1; with it, it waits for the game and nothing else
+run f-mono-off mono nohook "HOST_PROPS=STARTUP_HOOKS=Lanner.Direct.PreInit:Lanner.Direct.InputFeel" "DROIDDECK_DIRECT_PREINIT_SPEC=$SPEC" -- $S "$INIT" "$USE"
+hasnot f-mono-off "direct-inputfeel"
+has f-mono-off "direct-preinit: Synthetic: model list reordered for Mono"
+has f-mono-off "harness: done, 0 step(s) threw"
+run f-mono-on mono nohook "HOST_PROPS=STARTUP_HOOKS=Lanner.Direct.PreInit:Lanner.Direct.InputFeel" "DROIDDECK_DIRECT_PREINIT_SPEC=$SPEC" DROIDDECK_DIRECT_INPUT_BUFFER=1 -- $S "$INIT" "$USE"
+has f-mono-on "direct-inputfeel: on: waiting for the game's assembly"
+has f-mono-on "direct-preinit: Synthetic: model list reordered for Mono"
+has f-mono-on "harness: done, 0 step(s) threw"
+run f-coreclr-on coreclr nohook "DOTNET_STARTUP_HOOKS=$FEEL" DROIDDECK_DIRECT_INPUT_BUFFER=1 -- $S "$INIT" "$USE"
+has f-coreclr-on "direct-inputfeel: on: waiting for the game's assembly"
+has f-coreclr-on "harness: done, 0 step(s) threw"
 
 if [ -n "$GAME_DATA" ]; then
   echo "== LOCAL ONLY: the owner's copy in $GAME_DATA"

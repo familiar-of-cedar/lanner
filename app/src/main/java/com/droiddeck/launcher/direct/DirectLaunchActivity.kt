@@ -74,8 +74,16 @@ class DirectLaunchActivity : Activity() {
             if (userDir == plan.userDir) userDir.mkdirs()
             DirectEngine.saveGuardProblem(plan, extraEnv)?.let { throw IllegalStateException(it) }
             val aot = DirectEngine.aotImages(aotMode, plan.paths.aot)
+            // The input buffer (docs/direct/input-3.md): its assembly is a startup hook only when the switch is on.
+            val inputBuffer = DirectInputFeel.on(com.droiddeck.launcher.session.Experiments.on(this, com.droiddeck.launcher.session.Experiments.INPUT_BUFFER), extraEnv)
             val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
-                aot = aot, natives = natives, managed = managed, properties = DirectEngine.preInitProperties(extraEnv))
+                aot = aot, natives = natives, managed = managed, properties = DirectEngine.preInitProperties(extraEnv),
+                hooks = DirectInputFeel.hooks(inputBuffer))
+            if (inputBuffer) {
+                val hooks = File(plan.paths.dotnet, "direct.properties").readLines().firstOrNull { it.startsWith("STARTUP_HOOKS=") }.orEmpty()
+                if (DirectInputFeel.ASSEMBLY in hooks) Log.i(TAG, "input buffer on: $hooks")
+                else Log.w(TAG, "input buffer asked for but this build's kit has no ${DirectInputFeel.ASSEMBLY}.dll; the game runs without it")
+            }
             DirectManaged.verify(plan.paths.managed, File(plan.paths.dotnet, DirectManaged.ASSEMBLY), pinned)
                 ?.let { throw IllegalStateException(it) }
             val binds = DirectCompose.steamBinding(File(plan.paths.dotnet, "Steamworks.NET.dll"))
@@ -97,7 +105,7 @@ class DirectLaunchActivity : Activity() {
             val textures = DirectTex.choose(plan.game.pack, plan.paths.tex, extraEnv)
             Log.i(TAG, textures.line)
             // Order: the texture overlay (the user's direct_env wins over it), then the user's, then the pacing launch (it resolved the user's pacing switches itself).
-            val env = DirectEngine.environment(plan, textures.env + extraEnv + pacing.env)
+            val env = DirectEngine.environment(plan, textures.env + extraEnv + pacing.env + DirectInputFeel.environment(inputBuffer))
             val library = plan.game.installDir.parentFile?.parentFile?.parentFile  // <library>/steamapps/common/<installdir>
             val mods = DirectMods.find(plan.game.installDir, userDir, library, plan.game.appId)
             if (mods.isNotEmpty()) {

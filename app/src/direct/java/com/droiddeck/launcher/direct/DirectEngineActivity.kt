@@ -41,6 +41,8 @@ class DirectEngineActivity : GodotActivity() {
     private var saveGuardMode = DirectSaveGuard.Mode.OFF
     @Volatile private var saveGuardStop = false
     private var saveGuardThread: Thread? = null
+    private var inputFeel: DirectInputFeel.Listener? = null
+    private val buzzGate = DirectInputFeel.BuzzGate()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val env = intent.getStringArrayExtra(EXTRA_ENVIRONMENT).orEmpty()
@@ -65,6 +67,9 @@ class DirectEngineActivity : GodotActivity() {
             }
         }
         pad = DirectPad(DirectEngine.padDevice(Os.getenv(DirectEngine.ENV_PAD_DEVICE)))
+        if (Os.getenv(DirectInputFeel.ENV) == "1") startInputFeelBuzz()
+        com.droiddeck.launcher.input.InputEventLog.start(File(filesDir, "direct/logs"),
+            com.droiddeck.launcher.session.Experiments.on(this, com.droiddeck.launcher.session.Experiments.INPUT_LOG))
         Log.i(TAG, "starting the engine with ${env.size} environment entries")
         startSaveGuard()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -75,6 +80,33 @@ class DirectEngineActivity : GodotActivity() {
         if (intent.getBooleanExtra(EXTRA_ON_SCREEN_PAD, true)) addPad(intent.getStringExtra(DirectEngine.EXTRA_APP_ID))
         // The press-to-screen probe (DirectPadProbe): idle until the app's own agent provider sends a request.
         probe = DirectPadProbeRunner(this, pad) { findSurface(window.decorView) }.also { it.register() }
+    }
+
+    /** A press the input buffer had to drop is felt, not shown: the assembly sends one datagram per drop to this process. */
+    private fun startInputFeelBuzz() {
+        runCatching {
+            val listener = DirectInputFeel.Listener { drop ->
+                if (!buzzGate.allow(SystemClock.uptimeMillis())) return@Listener
+                Log.i(TAG, "input buffer dropped ${drop.presses}: ${drop.reason}")
+                runOnUiThread {
+                    window.decorView.performHapticFeedback(
+                        if (Build.VERSION.SDK_INT >= 30) android.view.HapticFeedbackConstants.REJECT else android.view.HapticFeedbackConstants.LONG_PRESS)
+                }
+            }
+            Os.setenv(DirectInputFeel.ENV_PORT, listener.port.toString(), true)
+            listener.start()
+            inputFeel = listener
+        }.onFailure { Log.w(TAG, "input buffer: no buzz on a dropped press", it) }
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        com.droiddeck.launcher.input.InputEventLog.touch(event, window.decorView.width, window.decorView.height)
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        com.droiddeck.launcher.input.InputEventLog.key(event)
+        return super.dispatchKeyEvent(event)
     }
 
     private fun findSurface(root: View): android.view.SurfaceView? {
@@ -134,6 +166,8 @@ class DirectEngineActivity : GodotActivity() {
     }
 
     override fun onDestroy() {
+        inputFeel?.close()
+        com.droiddeck.launcher.input.InputEventLog.stop()
         probe?.unregister()
         pacing?.stop()
         finishSaveGuard()

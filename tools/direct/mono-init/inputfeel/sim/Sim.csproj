@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The input buffer's rules (../PressBuffer.cs, the file that ships) run against a model of the game's gates written
+       from reading the game's behaviour (our own code, a model: docs/direct/input-3.md section 6). No game code. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>InputFeelSim</AssemblyName>
+    <RootNamespace>Lanner.Direct.InputFeel.Sim</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../PressBuffer.cs;Model.cs;Program.cs" />
+  </ItemGroup>
+</Project>

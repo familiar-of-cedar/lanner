@@ -13,6 +13,7 @@ on:
       - 'tools/direct/tex/**'
       - 'tools/linuxfs/texpack/**'
       - 'tools/direct/mono-init/preinit/**'
+      - 'tools/direct/mono-init/inputfeel/*'
       - 'tools/native-engine/modules/**'
       - 'tools/native-engine/patches/**'
       - 'tools/native-engine/bench/**'
@@ -144,6 +145,9 @@ jobs:
           tar -tf "$A/kit.tar" > "$RUNNER_TEMP/kit.list"   # not piped: grep -q leaving early fails tar under pipefail
           grep -q 'Lanner.Direct.PreInit.dll' "$RUNNER_TEMP/kit.list"
           grep -q '"preinit": "Lanner.Direct.PreInit.dll"' "$A/kit.json"
+          # and the input buffer's assembly (tools/direct/mono-init/inputfeel, docs/direct/input-3.md), a hook only when switched on
+          grep -q 'Lanner.Direct.InputFeel.dll' "$RUNNER_TEMP/kit.list"
+          grep -q '"input_feel": "Lanner.Direct.InputFeel.dll"' "$A/kit.json"
           echo "$GITHUB_SHA" > "$A/VERSION"
           ( cd "$A" && sha256sum libgodot_android.so godot-lib.template_release.aar kit.tar kit.json VERSION > SHA256SUMS && cat SHA256SUMS && ls -la )
           ! unzip -l "$A/godot-lib.template_release.aar" | grep -q 'libc++_shared.so'
@@ -274,6 +278,8 @@ jobs:
           # the pre-init from the kit is named as a startup hook; on CoreCLR it must change nothing (the run below)
           test -s "$RUNNER_TEMP/dotnet/Lanner.Direct.PreInit.dll"
           grep -qx 'STARTUP_HOOKS=Lanner.Direct.PreInit' "$RUNNER_TEMP/dotnet/direct.properties"
+          # the input buffer's assembly is in the folder but is no startup hook unless its switch is on
+          test -s "$RUNNER_TEMP/dotnet/Lanner.Direct.InputFeel.dll"
           set +e
           DROIDDECK_DIRECT_DOTNET_DIR="$RUNNER_TEMP/dotnet" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 timeout 300 \
             "$DIRECT_WORK/out/linux-x86_64/godot" --main-pack "$PWD/out/windows/NativeBench.pck" --headless --verbose > run.log 2>&1

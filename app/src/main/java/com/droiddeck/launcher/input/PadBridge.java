@@ -1060,6 +1060,7 @@ public final class PadBridge {
             }
             output = combinedState;
         }
+        InputEventLog.pad(output);
         PadSink sink = padSink;
         if (sink != null) {
             sink.onPad(output);

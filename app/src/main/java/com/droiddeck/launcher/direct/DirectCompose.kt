@@ -160,13 +160,15 @@ object DirectCompose {
      *   Linux build of Steamworks.NET (4-byte callback packing, binds `steam_api`; the Windows depot's copy packs to 8
      *   and would misread what the shim delivers). The game must have an assembly of that name, else this refuses.
      * @param properties extra `key=value` runtime properties, after the game's own
+     * @param hooks further startup hooks of ours (assembly names), named after the pre-init, each only when the kit carries it
      */
     fun compose(gameDir: File, kit: File, out: File, aot: File? = null, natives: List<Pair<File, String>> = emptyList(),
                 properties: Map<String, String> = emptyMap(), machine: Int = ARM64,
-                managed: List<Pair<File, String>> = emptyList()): Report {
+                managed: List<Pair<File, String>> = emptyList(), hooks: List<String> = emptyList()): Report {
         val (assembly, source) = dataDir(gameDir) ?: throw IllegalStateException("no data_<name>_<platform>_x86_64 folder in $gameDir")
         val stamp = File(out, ".direct-inputs")
-        val mark = fingerprint(listOfNotNull(kit, source, aot) + natives.map { it.first } + managed.map { it.first }) + "|" + properties.hashCode() + "|" + machine
+        val mark = fingerprint(listOfNotNull(kit, source, aot) + natives.map { it.first } + managed.map { it.first }) + "|" + properties.hashCode() + "|" + machine +
+            if (hooks.isEmpty()) "" else "|" + hooks.joinToString(":")
         if (stamp.isFile && stamp.readText() == mark && File(out, "$assembly.dll").isFile) {
             val names = out.list().orEmpty().toSet()
             return Report(assembly, 0, emptyList(), emptyMap(), emptyList(), names.filter { it.endsWith(".dll.so") },
@@ -215,6 +217,10 @@ object DirectCompose {
         for ((file, name) in natives) place(file, File(out, name))
         props.putAll(properties)
         if ("${PREINIT.lowercase()}.dll" in kitNames && "STARTUP_HOOKS" !in props) props["STARTUP_HOOKS"] = PREINIT
+        for (hook in hooks) {
+            val named = props["STARTUP_HOOKS"].orEmpty().split(':').filter { it.isNotEmpty() }
+            if ("${hook.lowercase()}.dll" in kitNames && hook !in named) props["STARTUP_HOOKS"] = (named + hook).joinToString(":")
+        }
         File(out, "direct.properties").writeText(buildString {
             append("# Lanner Direct: handed to the .NET runtime at start (DirectCompose)\n")
             for ((k, v) in props.toSortedMap()) append(k).append('=').append(v).append('\n')

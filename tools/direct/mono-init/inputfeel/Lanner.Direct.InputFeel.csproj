@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lanner Direct input buffer (docs/direct/input-3.md): a small managed assembly of our own (GPLv3, no game code, no
+       reference to any game or engine assembly: everything is looked up by name at run time). The runtime runs it as a
+       startup hook only when the host names it in STARTUP_HOOKS, which it does when the input-buffer switch is on.
+       Travels in the Direct kit next to the pre-init assembly. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Lanner.Direct.InputFeel</AssemblyName>
+    <RootNamespace>Lanner.Direct.InputFeel</RootNamespace>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Version>1.0.0</Version>
+    <Copyright>Lanner contributors; GPL-3.0-only</Copyright>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="PressBuffer.cs;StartupHook.cs;Entry.cs;Glue.cs" />
+  </ItemGroup>
+</Project>

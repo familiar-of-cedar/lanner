@@ -63,6 +63,27 @@ class SessionLogShareZipTest {
         }
     }
 
+    @Test fun theInputTimingLogIsLeftOutOfEveryArchive() {
+        SessionLogShare.clear(app)
+        val session = File(LinuxRuntime.logDir(app), "2026-11-30-02-steam").apply { mkdirs() }
+        val out = File(app.getExternalFilesDir(null), "agent-logs/request-input")
+        try {
+            File(session, "session.log").writeText("booted\n")
+            File(session, com.droiddeck.launcher.input.InputEventLog.FILE).writeText("t_mono_ns,source,code,edge\n1,pad,a,down\n")
+            File(session, "direct").mkdirs()
+            File(session, "direct/input.csv").writeText("t_mono_ns,source,code,edge\n2,pad,b,down\n")
+            fun names(zip: File) = java.util.zip.ZipFile(zip).use { z -> z.entries().asSequence().map { it.name }.toList() }
+            val plain = names(SessionLogShare.zipFolder(app, session, out)!!)
+            assertTrue(plain.any { it.endsWith("session.log") })
+            assertTrue(plain.toString(), plain.none { it.endsWith(".csv") })
+            val enhanced = EnhancedSessionLogShare.create(app, session).flatMap(::names)
+            assertTrue(enhanced.toString(), enhanced.none { it.endsWith(".csv") })
+        } finally {
+            out.deleteRecursively()
+            session.deleteRecursively()
+        }
+    }
+
     @Test fun anArchiveCanBeWrittenOutsideTheShareFolder() {
         SessionLogShare.clear(app)
         val session = File(LinuxRuntime.logDir(app), "2026-11-03-01-steam").apply { mkdirs() }

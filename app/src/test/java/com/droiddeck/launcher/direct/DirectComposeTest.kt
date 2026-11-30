@@ -16,7 +16,7 @@ class DirectComposeTest {
     @get:Rule val tmp = TemporaryFolder()
 
     /** A minimal PE32+ image with a CLI header: enough for peInfo, shaped like a managed assembly. */
-    private fun assembly(machine: Int, flags: Int, readyToRun: Boolean = false): ByteArray {
+    internal fun assembly(machine: Int, flags: Int, readyToRun: Boolean = false): ByteArray {
         val data = ByteArray(0x400)
         val b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
         data[0] = 'M'.code.toByte(); data[1] = 'Z'.code.toByte()

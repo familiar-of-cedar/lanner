@@ -2290,6 +2290,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         SessionState.input()
+        if (!pcKeyboardOpen) com.droiddeck.launcher.input.InputEventLog.key(event)
         when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE -> {
                 val steamVolume =
@@ -2502,6 +2503,7 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         SessionState.input()
         if (pipUi) return true
+        if (!pcKeyboardOpen) com.droiddeck.launcher.input.InputEventLog.touch(event, window.decorView.width, window.decorView.height)
         if (event.actionMasked == MotionEvent.ACTION_DOWN && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) {
             drawerControllerActive = false
             gestureTouchStreamGate.reset()

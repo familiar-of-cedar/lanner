@@ -958,6 +958,7 @@ class SessionService : Service() {
         ThreadLog.start(sessionDir)
         FexStatsLog.start(sessionDir, File(LinuxRuntime.liveDir(this), "shm"),
             stats = Experiments.on(this, Experiments.FEX_STATS), samples = Experiments.on(this, Experiments.FEX_SAMPLE))
+        com.droiddeck.launcher.input.InputEventLog.start(sessionDir, Experiments.on(this, Experiments.INPUT_LOG))
         if (Experiments.on(this, Experiments.MEMORY)) {
             AppCaches.drop(this, "session_start")
             startLmkWatch()
@@ -2103,6 +2104,7 @@ class SessionService : Service() {
                 MemoryDetail.end()
                 ThreadLog.stop()
                 FexStatsLog.stop()
+                com.droiddeck.launcher.input.InputEventLog.stop()
                 stopLmkWatch()
                 Experiments.endSession()
                 com.droiddeck.launcher.core.BackgroundAppLimit.restoreAsync(applicationContext)

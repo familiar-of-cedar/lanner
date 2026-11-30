@@ -42,6 +42,7 @@ NG = runpy.run_path(os.path.join(REPO, "tools", "linuxfs", "overlay", "usr", "lo
 MACHINES = {"arm64": 0xAA64, "x64": 0x8664}
 ENGINE_ASSEMBLIES = {"godotsharp.dll", "godotsharp.xml", "godotplugins.dll"}
 PREINIT = "Lanner.Direct.PreInit"  # tools/direct/mono-init/preinit, in the kit; named in STARTUP_HOOKS
+INPUT_FEEL = "Lanner.Direct.InputFeel"  # tools/direct/mono-init/inputfeel, in the kit; a startup hook only when asked for
 
 
 def data_dir(game_dir):
@@ -90,7 +91,7 @@ def place(src, dst):
         shutil.copy2(src, dst)
 
 
-def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties=(), managed=()):
+def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties=(), managed=(), hooks=()):
     game_dir, kit, out = (os.path.abspath(p) for p in (game_dir, kit, out))
     asm, src_dir = data_dir(game_dir)
     if os.path.isdir(out):
@@ -163,6 +164,10 @@ def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties
     # (docs/direct/mono-init-1.md). An explicit --property STARTUP_HOOKS=... (even empty) wins.
     if PREINIT.lower() + ".dll" in kit_lower:
         props.setdefault("STARTUP_HOOKS", PREINIT)
+    # Further hooks of ours (the input buffer, docs/direct/input-3.md) follow it, each only when the kit carries it.
+    for hook in hooks:
+        if hook.lower() + ".dll" in kit_lower and hook not in props.get("STARTUP_HOOKS", "").split(":"):
+            props["STARTUP_HOOKS"] = ":".join(h for h in (props.get("STARTUP_HOOKS", ""), hook) if h)
     with open(os.path.join(out, "direct.properties"), "w") as f:
         f.write("# Lanner Direct: handed to the .NET runtime at start (compose.py)\n")
         for k in sorted(props):
@@ -198,8 +203,11 @@ def main(argv=None):
     ap.add_argument("--native", action="append", default=[])
     ap.add_argument("--managed", action="append", default=[])
     ap.add_argument("--property", action="append", default=[])
+    ap.add_argument("--hook", action="append", default=[], help="a further startup hook of the kit, by assembly name")
     a = ap.parse_args(argv)
-    r = compose(a.game_dir, a.kit, a.out, a.machine, a.aot, a.native, a.property, a.managed)
+    # the host's switch for the input buffer, honoured here too so the desktop harnesses compose as the phone does
+    hooks = a.hook + ([INPUT_FEEL] if os.environ.get("DROIDDECK_DIRECT_INPUT_BUFFER") == "1" else [])
+    r = compose(a.game_dir, a.kit, a.out, a.machine, a.aot, a.native, a.property, a.managed, hooks)
     print("compose: %s: %d kit files, %d game assemblies (%d made portable%s), %d ahead-of-time images, native %s -> %s" % (
         r["assembly"], r["kit_files"], len(r["game_assemblies"]), len(r["patched"]),
         ", replaced: " + ",".join(r["managed_replaced"]) if r["managed_replaced"] else "", len(r["aot_images"]),

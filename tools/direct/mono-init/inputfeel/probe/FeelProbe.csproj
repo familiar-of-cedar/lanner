@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lanner Direct input buffer: a TEST-ONLY startup hook of our own (GPLv3; no game code; never packaged). Inside a
+       running Direct desktop engine with the owner's installed game it checks the shipping assembly
+       (../Lanner.Direct.InputFeel.csproj, loaded by the runtime as its own startup hook): the names it looks up in the
+       game, what a held press costs, that a held press is hidden from the game and a delivered one is not.
+       Run by run_engine_probe.sh on the owner's machine only.
+       Build: dotnet build -p:GodotSharpDll=<kit>/GodotSharp.dll -p:FeelDll=<built Lanner.Direct.InputFeel.dll> -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>FeelProbe</AssemblyName>
+    <RootNamespace>Lanner.Direct.InputFeel.Probe</RootNamespace>
+    <Nullable>disable</Nullable>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GodotSharp"><HintPath>$(GodotSharpDll)</HintPath><Private>false</Private></Reference>
+    <Reference Include="Lanner.Direct.InputFeel"><HintPath>$(FeelDll)</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

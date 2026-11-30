@@ -710,6 +710,7 @@ internal object EnhancedSessionLogShare {
             val relative = file.toPath().toAbsolutePath().normalize()
                 .let { folder.toPath().toAbsolutePath().normalize().relativize(it).joinToString("/") }
             if (relative == EnhancedDiagnostics.MANIFEST_FILE) return@forEach
+            if (relative.substringAfterLast('/') in NEVER_SHARED) return@forEach
             add(file, folder, "${folder.name}/$relative", "session")
         }
         return CollectionResult(out.values.toList(), truncated, partial)
@@ -846,6 +847,8 @@ internal object EnhancedSessionLogShare {
         "events.jsonl", "memory.csv", "capture.json", "crash.log",
         "build.txt", "clocks.log", "frames.csv", "latency.csv", "graphics-report.txt",
     )
+    /** Stays on the device: the opt-in input timing log is not part of any shared or agent-pulled bundle. */
+    internal val NEVER_SHARED = setOf(com.droiddeck.launcher.input.InputEventLog.FILE)
     private const val RECENT_MILLIS = 7L * 24 * 60 * 60 * 1000
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val TRACE_SCAN_BYTES = 16L * 1024 * 1024

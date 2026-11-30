@@ -4,14 +4,16 @@ name: Direct pre-init (static-constructor order on Mono)
 # synthetic assembly of our own that has the same ordering hazard as the game: fine on CoreCLR, throws on Mono, fixed by
 # the pre-init as a startup hook, untouched on CoreCLR. Runs under the SDK's CoreCLR and under the desktop Mono runtime
 # pack of the 9.0 line from NuGet (9.0.0-preview.7, the last one published for linux-x64). No game file is involved:
-# the checks against an installed copy are local only (run_tests.sh with a second argument).
+# the checks against an installed copy are local only (run_tests.sh with a second argument). Also here: the input
+# buffer's assembly (tools/direct/mono-init/inputfeel, docs/direct/input-3.md), its rules run against a model of the game's
+# gates for 20000 randomised bursts, and the analysis tool of the input timing log.
 
 on:
   push:
     branches: ['direct/**']
-    paths: ['tools/direct/mono-init/**', '.github/workflows/direct-mono-init.yml']
+    paths: ['tools/direct/mono-init/**', 'tools/bench/input_bursts.py', 'tools/tests/test_input_bursts.py', 'tools/direct/engine/compose.py', '.github/workflows/direct-mono-init.yml']
   pull_request:
-    paths: ['tools/direct/mono-init/**', '.github/workflows/direct-mono-init.yml']
+    paths: ['tools/direct/mono-init/**', 'tools/bench/input_bursts.py', 'tools/tests/test_input_bursts.py', 'tools/direct/engine/compose.py', '.github/workflows/direct-mono-init.yml']
   workflow_dispatch:
 
 permissions:
@@ -38,8 +40,12 @@ jobs:
           set -euo pipefail
           tools/direct/mono-init/run_tests.sh "$RUNNER_TEMP/mono-init" || { tail -n 30 "$RUNNER_TEMP"/mono-init/logs/s-*.log | cut -c1-600; exit 1; }
           grep -h "direct-preinit:" "$RUNNER_TEMP/mono-init/logs/s-mono-fixed.log"
+      - name: Input timing log analysis (tools/bench/input_bursts.py) and the desktop composer's hook rule
+        run: |
+          set -euo pipefail
+          python3 -W error -m unittest tools/tests/test_input_bursts.py tools/tests/test_direct_compose_hooks.py
       - name: The tree stays clean (no bin/obj from the builds) and holds no game file
         run: |
           set -euo pipefail
           test -z "$(git status --porcelain)"
-          ! git ls-files tools/direct/mono-init | grep -Ei '\.(dll|so|pck)$'
+          ! git ls-files tools/direct/mono-init tools/bench | grep -Ei '\.(dll|so|pck)$'

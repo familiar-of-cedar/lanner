@@ -748,6 +748,7 @@ class InputSurfaceView(
                 else -> 1f to 0f
             }
             source?.update(x, y)
+            com.droiddeck.launcher.input.InputEventLog.flick(direction.id, down)
             invalidate()
         }
 

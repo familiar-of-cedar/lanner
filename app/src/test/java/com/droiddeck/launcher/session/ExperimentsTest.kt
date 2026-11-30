@@ -83,6 +83,8 @@ class ExperimentsTest {
             "present-dmabuf" to "DROIDDECK_EXP_PRESENT_DMABUF",
             "bridge-default" to "DROIDDECK_EXP_BRIDGE_DEFAULT",
             "direct-engine" to "DROIDDECK_EXP_DIRECT_ENGINE",
+            "input-log" to "DROIDDECK_EXP_INPUT_LOG",
+            "input-buffer" to "DROIDDECK_EXP_INPUT_BUFFER",
         )
         assertEquals(expected.keys.toList(), Experiments.ids)
         assertEquals(Experiments.ids.toSet(), (Experiments.toggles + Experiments.present + Experiments.fexOrder).map { it.id }.toSet())

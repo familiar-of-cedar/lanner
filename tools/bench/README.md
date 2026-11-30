@@ -151,6 +151,17 @@ another seed, play the fight once by hand and rewrite the steps and expected hea
 and Quit. When the campaign is over: Abandon Run from the main menu. Switch back to the owner's profile only by selecting it and then ending
 the session without the game's own Quit (see Limits) until the game versions match.
 
+## Input bursts (the player's own pace)
+
+`tools/bench/input_bursts.py INPUT_CSV [--engine-log LOG] [--burst-gap-ms 400] [--json OUT]` reads Lanner's opt-in input
+timing log (experiment `input-log`, off by default; docs/direct/input-3.md, section 3): `input.csv` in the session's log
+folder, `files/direct/logs/input.csv` on Lanner Direct. The file is not in the log bundle or any upload; pull it by itself.
+It prints how many bursts there were, presses per burst, the gaps inside bursts, how long presses are held, the pauses
+between bursts and what was pressed. With the game's log on the same clock (`native-engine.log` with
+`DROIDDECK_NATIVE_LOG_TIME=1` in the session's environment; on Direct a capture of `adb logcat -v monotonic -s godot`) it
+also sets each burst's A and Y presses against the game's `playing card` and `performing move` lines and lists the bursts
+with presses no card explains. Tests: `tools/tests/test_input_bursts.py`.
+
 ## Limits
 
 - **Do not let the game exit from its menu on the owner's profile while the phone's game is older than the
