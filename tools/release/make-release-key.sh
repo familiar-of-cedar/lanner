@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO=Droid-Deck/DroidDeck
+# For this fork: REPO=familiar-of-cedar/lanner SIGNER_FILE=keystore/lanner-release-signer.sha256 [KEY_ONLY=1] tools/release/make-release-key.sh
+# KEY_ONLY=1 makes the key and its digest only: nothing goes to GitHub, and the owner keeps the file (sign with it by hand).
+REPO=${REPO:-Droid-Deck/DroidDeck}
+SIGNER_FILE=${SIGNER_FILE:-keystore/release-signer.sha256}
+KEY_ONLY=${KEY_ONLY:-}
 ENVIRONMENTS=(signing-main release)
 ALIAS=droiddeck
 OUT=${DROIDDECK_KEY_DIR:-$HOME/droiddeck-release-key}
@@ -10,13 +14,17 @@ repo=$(cd "$here/../.." && pwd)
 
 die() { echo "error: $*" >&2; exit 1; }
 command -v keytool >/dev/null || die "keytool not found (Termux: pkg install openjdk-17)"
+if [ -z "$KEY_ONLY" ]; then
 command -v gh >/dev/null || die "gh not found"
 gh auth status >/dev/null 2>&1 || die "gh is not logged in (gh auth login)"
+fi
 [ -e "$OUT/droiddeck-release.p12" ] && die "a key already exists in $OUT - there must only ever be one"
 case "$OUT" in "$repo"|"$repo"/*) die "the key must not be made inside the repo" ;; esac
-for env in "${ENVIRONMENTS[@]}"; do
-  gh api "repos/$REPO/environments/$env" >/dev/null 2>&1 || die "GitHub environment '$env' does not exist yet"
-done
+if [ -z "$KEY_ONLY" ]; then
+  for env in "${ENVIRONMENTS[@]}"; do
+    gh api "repos/$REPO/environments/$env" >/dev/null 2>&1 || die "GitHub environment '$env' does not exist yet"
+  done
+fi
 
 umask 077
 mkdir -p "$OUT"
@@ -34,23 +42,25 @@ listing=$(keytool -list -v -keystore "$KS" -storepass:env KS_PW -alias "$ALIAS")
 SHA=$(awk '/SHA256:/ { print $2 }' <<<"$listing" | head -n1 | tr -d ':' | tr 'A-F' 'a-f')
 [[ $SHA =~ ^[0-9a-f]{64}$ ]] || die "could not read the key's certificate digest"
 
-for env in "${ENVIRONMENTS[@]}"; do
-  base64 -w0 < "$KS" | gh secret set RELEASE_KEYSTORE_B64 --env "$env" -R "$REPO" >/dev/null
-  printf '%s' "$KS_PW" | gh secret set RELEASE_STORE_PASSWORD --env "$env" -R "$REPO" >/dev/null
-  echo "secrets set for environment: $env"
-done
+if [ -z "$KEY_ONLY" ]; then
+  for env in "${ENVIRONMENTS[@]}"; do
+    base64 -w0 < "$KS" | gh secret set RELEASE_KEYSTORE_B64 --env "$env" -R "$REPO" >/dev/null
+    printf '%s' "$KS_PW" | gh secret set RELEASE_STORE_PASSWORD --env "$env" -R "$REPO" >/dev/null
+    echo "secrets set for environment: $env"
+  done
+fi
 unset KS_PW
 
-printf '%s\n' "$SHA" > "$repo/keystore/release-signer.sha256"
+printf '%s\n' "$SHA" > "$repo/$SIGNER_FILE"
 cat <<EOF
 
 DroidDeck's signing key is made and in GitHub.
 
   Key:       $KS
   Password:  $OUT/password.txt
-  Digest:    $SHA   (public - written to keystore/release-signer.sha256)
+  Digest:    $SHA   (public - written to $SIGNER_FILE)
 
 Now:
   1. Back up the folder $OUT (both files) to at least two safe places.
-  2. Commit keystore/release-signer.sha256 (only that file).
+  2. Commit $SIGNER_FILE (only that file).
 EOF

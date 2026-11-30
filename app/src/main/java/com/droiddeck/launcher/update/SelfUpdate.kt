@@ -34,8 +34,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * A download never installs by itself: the install starts on the resumed front screen with no session, and the
  * system asks the person to confirm. The one exception is opt-in: with Setup > Diagnostics > Install updates over
  * Wireless debugging on, [installUnattended] installs while the phone is idle on the charger ([KadbInstaller]).
- * An APK is installed only when its package is ours, its signing certificates equal ours exactly and it is newer
- * ([SelfUpdateRules.notNewerReason]); anything else is deleted.
+ * An APK is installed only when its package is ours, its signer passes [SignerPolicy] (ours exactly, or, once a release
+ * key is pinned, that key, never the public test key) and it is newer ([SelfUpdateRules.notNewerReason]); anything
+ * else is deleted.
  *
  * One thing happens at a time, so the front screen's line always says one clear state: a check or download never
  * starts while an install is under way ([SelfUpdateRules.mayStartCheck]), and an install first re-checks the release
@@ -107,7 +108,10 @@ object SelfUpdate {
         val info = pm.getPackageArchiveInfo(file.path, certFlag or PackageManager.GET_META_DATA) ?: return "not a readable APK"
         if (info.packageName != context.packageName) return "package ${info.packageName} is not ${context.packageName}"
         val ours = runCatching { pm.getPackageInfo(context.packageName, certFlag) }.getOrNull() ?: return "own package info unavailable"
-        if (!SelfUpdateRules.sameCertificates(certificates(info), certificates(ours))) return "signing certificates differ"
+        SignerPolicy.refusal(
+            installed = digests(certificates(ours)), candidate = digests(certificates(info)),
+            candidateHistory = certificateHistory(info).map { SignerPolicy.sha256Hex(it) }, pin = BuildConfig.LANNER_RELEASE_SIGNER, lab = BuildConfig.LAB_BUILD,
+        )?.let { return it }
         val meta = info.applicationInfo?.metaData
         val candidate = SelfUpdateRules.Build(versionCode(info),
             SelfUpdateRules.parseCommit(meta?.getString(META_COMMIT)),
@@ -131,6 +135,13 @@ object SelfUpdate {
     private fun certificates(info: PackageInfo): List<ByteArray> =
         if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners?.map { it.toByteArray() } ?: emptyList()
         else info.signatures?.map { it.toByteArray() } ?: emptyList()
+
+    private fun digests(certs: List<ByteArray>): Set<String> = certs.map { SignerPolicy.sha256Hex(it) }.toSet()
+
+    /** The rotation lineage of an APK's signer, oldest first; empty before Android 9 or without rotation. */
+    private fun certificateHistory(info: PackageInfo): List<ByteArray> =
+        if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.signingCertificateHistory?.map { it.toByteArray() } ?: emptyList()
+        else emptyList()
 
     @Suppress("DEPRECATION")
     private fun versionCode(info: PackageInfo): Long =

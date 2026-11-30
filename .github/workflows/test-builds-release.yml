@@ -26,6 +26,8 @@ jobs:
       - name: Collect APKs
         run: |
           set -euo pipefail
+          # "latest" is the release phones update from; only Release APK, after its signer check, may write it.
+          case "$TAG" in latest|kestrel-fex|"") echo "::error::release signing: $TAG is not a test-build tag"; exit 1;; esac
           mkdir out
           n=0
           for pair in $BUILDS; do

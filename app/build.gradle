@@ -71,6 +71,16 @@ def buildBranch = providers.environmentVariable('GITHUB_HEAD_REF').getOrNull()?.
 def escapeJava = { String value -> value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', ' ').replace('\r', ' ') }
 def ciBuild = providers.environmentVariable('GITHUB_ACTIONS').getOrNull() == 'true'
 def releaseSigner = rootProject.file('keystore/release-signer.sha256').text.trim()
+// The fingerprint of the key this fork's releases are signed with; absent until the owner has made that key
+// (docs/release-signing.md). Empty means "not pinned yet": the updater then keeps its old same-signer rule.
+def lannerSignerFile = rootProject.file('keystore/lanner-release-signer.sha256')
+def lannerReleaseSigner = lannerSignerFile.isFile() ? lannerSignerFile.text.trim().toLowerCase() : ''
+if (lannerReleaseSigner && !(lannerReleaseSigner ==~ /[0-9a-f]{64}/)) throw new GradleException('keystore/lanner-release-signer.sha256 must hold one SHA-256 hex digest or nothing')
+// A build is a release-channel build only when CI made it from a release branch (the branches release-apk.yml may publish).
+// Everything else (local, PR, lab and test branches) is a lab build: same test key as ever, never offered the release.
+def releaseBranches = ['main', 'perf/switchboard', 'perf/lanner-id']
+def refName = providers.environmentVariable('GITHUB_REF_NAME').getOrNull() ?: ''
+def labBuild = !(ciBuild && prNumber == '0' && refName in releaseBranches)
 def commitTime = (gitValue(['show', '-s', '--format=%ct', '--end-of-options', sourceCommit]) ?: '0').with { it.isLong() ? it : '0' }
 def prootPackPin = rootProject.file('tools/packs/proot/release.env').readLines()
     .findAll { it.contains('=') && !it.startsWith('#') }
@@ -111,6 +121,8 @@ android {
         buildConfigField "String", "BUILD_BRANCH", "\"${escapeJava(buildBranch)}\""
         buildConfigField "boolean", "CI_BUILD", "${ciBuild}"
         buildConfigField "String", "RELEASE_SIGNER", "\"${releaseSigner}\""
+        buildConfigField "String", "LANNER_RELEASE_SIGNER", "\"${lannerReleaseSigner}\""
+        buildConfigField "boolean", "LAB_BUILD", "${labBuild}"
         buildConfigField "long", "COMMIT_TIME", "${commitTime}L * 1000L"
         // Read back from a downloaded APK by the self-updater; the prefixes keep aapt from storing them as numbers.
         manifestPlaceholders = [kestrelCommit: "sha:${sourceCommit}".toString(), kestrelCommitTime: "t:${commitTime}".toString()]

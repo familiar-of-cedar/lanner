@@ -9,9 +9,12 @@ repo=$(cd "$here/../.." && pwd)
 
 pkg=$(awk -v v="$variant" '!/^#/ && $1 == v { print $2 }' "$here/variants.txt")
 [ -n "$pkg" ] || die "no variant '$variant' in tools/release/variants.txt"
-expected=${RELEASE_SIGNER_SHA256:-$(tr -d ' \n' < "$repo/keystore/release-signer.sha256" 2>/dev/null || true)}
+# This fork's own release key (keystore/lanner-release-signer.sha256) wins over the upstream project's.
+signer_file="$repo/keystore/release-signer.sha256"
+[ -s "$repo/keystore/lanner-release-signer.sha256" ] && signer_file="$repo/keystore/lanner-release-signer.sha256"
+expected=${RELEASE_SIGNER_SHA256:-$(tr -d ' \n' < "$signer_file" 2>/dev/null || true)}
 [[ $expected =~ ^[0-9a-f]{64}$ ]] \
-  || die "keystore/release-signer.sha256 is missing: make the key first (tools/release/make-release-key.sh)"
+  || die "$signer_file is missing: make the key first (tools/release/make-release-key.sh)"
 : "${RELEASE_KEYSTORE:?}" "${RELEASE_STORE_PASSWORD:?}" "${RELEASE_KEY_ALIAS:?}" "${BUILD_TOOLS:?}"
 [ -s "$RELEASE_KEYSTORE" ] || die "the release keystore is empty - is the secret set for this environment?"
 

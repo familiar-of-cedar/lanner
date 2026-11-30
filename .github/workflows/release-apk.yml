@@ -17,26 +17,94 @@ permissions:
   contents: write
   actions: read
 
+env:
+  # The branches whose builds may become the "latest" release. Keep in step with releaseBranches in app/build.gradle.
+  RELEASE_BRANCHES: "main perf/switchboard perf/lanner-id"
+
 jobs:
-  release:
+  # A release comes only from a green Build APK run of a release branch, whoever asks for it by run id.
+  authorize:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.run.outputs.run_id }}
+    steps:
+      - id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [[ $RUN_ID =~ ^[0-9]+$ ]] || { echo "::error::run id is not a number"; exit 1; }
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          branch=$(jq -r .head_branch <<<"$info")
+          path=$(jq -r .path <<<"$info")
+          conclusion=$(jq -r .conclusion <<<"$info")
+          repo=$(jq -r .head_repository.full_name <<<"$info")
+          pr=$(jq -r '.pull_requests | length' <<<"$info")
+          [ "$path" = ".github/workflows/build.yml" ] || { echo "::error::run $RUN_ID is not a Build APK run"; exit 1; }
+          [ "$conclusion" = success ] || { echo "::error::run $RUN_ID did not succeed"; exit 1; }
+          [ "$repo" = "$GITHUB_REPOSITORY" ] && [ "$pr" = 0 ] || { echo "::error::run $RUN_ID is not a push build of this repository"; exit 1; }
+          case " $RELEASE_BRANCHES " in
+            *" $branch "*) ;;
+            *) echo "::error::release signing: run $RUN_ID was built from '$branch', which is not a release branch ($RELEASE_BRANCHES)"; exit 1 ;;
+          esac
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+  # The key switch: set the repository variable LANNER_RELEASE_KEY to "on" (docs/release-signing.md) and releases
+  # are signed with the key of the signing-main environment, handed over from the test key so installed apps update.
+  sign:
+    needs: authorize
+    if: ${{ vars.LANNER_RELEASE_KEY == 'on' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/sign.yml
+    with:
+      environment: signing-main
+      variants: '["standard"]'
+      run_id: ${{ needs.authorize.outputs.run_id }}
+      label: release
+      artifact: lanner-release-signed
+    secrets: inherit
+
+  release:
+    needs: [authorize, sign]
+    if: ${{ !cancelled() && needs.authorize.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+      RUN_ID: ${{ needs.authorize.outputs.run_id }}
+      SIGNED: ${{ needs.sign.result == 'success' }}
     steps:
-      # The publish step sets the download page's risk-accept notes from this file (task 227).
+      # The publish step sets the download page's risk-accept notes from this file (task 227); the signer check
+      # needs its script and the pinned fingerprint.
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/latest-release-notes.md
+          sparse-checkout: |
+            .github/latest-release-notes.md
+            tools/release/check-release-signer.sh
+            keystore/lanner-release-signer.sha256
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Download artifact
+      - name: Download artifact (signed with the release key)
+        if: env.SIGNED == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lanner-release-signed-*
+          merge-multiple: true
+          path: apk
+
+      - name: Download artifact (the build's own)
+        if: env.SIGNED != 'true'
         run: gh run download "$RUN_ID" -n droiddeck-apk -D apk
 
       - name: Rename APK
@@ -47,6 +115,16 @@ jobs:
           # kestrel.apk is a byte-identical alias, so links and updaters that ask for the old name keep working.
           cp "$apk" kestrel.apk
           cmp lanner.apk kestrel.apk
+
+      # Nothing is published unless this passes: a test-key build never reaches "latest" (the one exception is the
+      # owner's explicit repository variable LANNER_ALLOW_TESTKEY_RELEASE=true, honoured only while no release key is pinned).
+      - name: Check the signer
+        env:
+          LANNER_ALLOW_TESTKEY_RELEASE: ${{ vars.LANNER_ALLOW_TESTKEY_RELEASE == 'true' && '1' || '' }}
+        run: |
+          set -euo pipefail
+          bash tools/release/check-release-signer.sh lanner.apk
+          bash tools/release/check-release-signer.sh kestrel.apk
 
       - name: Publish to release "latest"
         run: |
