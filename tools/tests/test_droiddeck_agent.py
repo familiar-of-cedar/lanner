@@ -216,7 +216,11 @@ class AgentTest(unittest.TestCase):
     def test_adopted_orphans_are_reaped_and_own_children_are_not(self):
         # the agent is a child subreaper (tools/linuxfs/preload/subreaper.c): a daemon that double-forks away is adopted by it
         import ctypes
-        ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(36, 1, 0, 0, 0)
+        # PR_SET_CHILD_SUBREAPER stays on for the whole test process otherwise, and a later test whose daemons orphan
+        # (test_pipewire_helper) then sees zombies nobody reaps; undone in `finally`.
+        self.addCleanup(libc.prctl, 36, 0, 0, 0, 0)
         daemonise = ("import os, sys, time\n"
                      "if os.fork() == 0:\n"
                      "    time.sleep(0.4)\n"
