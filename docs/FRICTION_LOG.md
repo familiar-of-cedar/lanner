@@ -121,3 +121,42 @@ Confusion, tool friction and places where the work fought the architecture, as t
   ended OK); the 502/504 "Download failed" retries are from a FEX download in a parallel test group (interleaved output)
   and did not fail it. The only real failure was the single sign-apk test, which is why `group-0.list failed` was printed.
   Locally, test_zram_preload and test_login1 also fail on this desktop (no zram/NetworkManager bus); they passed in CI.
+
+## 2026-11-30, Lanner Direct mono-init (`direct/mono-init`), the `ENCHANTMENT.SHARP` start-up failure
+
+- **The task's premise "the earlier desktop Mono boot stops at Steam init, so `ModelDb.Init` is out of reach" was right,
+  but the logs suggested otherwise**: `Registered 27 migrations` and `Loading locale` appear after the Steam failure in
+  every boot log, which reads like start-up continuing. They are the error dialog's own `TryErrorInit`. Only the
+  decompiled `GameStartupWrapper` settled it.
+- **A decompiler does install, with two tricks**: `dotnet tool install ilspycmd` (latest) fails on the 9.0 SDK ("The
+  settings file in the tool's NuGet package is invalid: Format version is higher than supported"); `--version
+  9.1.0.7988` installs, then wants a .NET 8 runtime; `DOTNET_ROLL_FORWARD=Major` runs it on 9. Output kept under
+  `output/direct/mono-init/src`, never in the repository.
+- **`dotnet/runtime`'s `build.sh` dies silently on Ubuntu 26.04**: `comm: input is not in sorted order`, exit 1, three
+  lines of log. `LC_ALL=C` fixes it. After that Mono 9.0.23 for linux-x64 (`-s mono.runtime+mono.corelib`) builds in two
+  minutes, so "Microsoft publishes no desktop Mono after preview.7" is not a reason to test only on preview.7.
+- **noclobber bit a background job**: `> ../mono-build.log` on an existing file failed, the build never started, and the
+  old log's "exit=1" looked like a second failure. Use `>|` or a new name.
+- **Outside the engine Mono cannot finish what CoreCLR finishes**: `ModelDb.Init` in a plain console harness completes on
+  CoreCLR, but on Mono (once past the bug) it segfaults in `RelicModel..cctor` -> `new StringName` -> a null GodotSharp
+  function pointer, because Mono's JIT runs `beforefieldinit` static constructors when it compiles a method that mentions
+  them. The same eagerness that is the bug also blocks the obvious test of the fix. Cost: the in-engine probe
+  (`run_engine_probe.sh`), which turned out to be the better test anyway.
+- **CoreCLR does not run startup hooks on Direct's hosting path** (`coreclr_create_delegate`, no `Main`), Mono does (at
+  the end of runtime start). Good for the fix (nothing to do on CoreCLR), bad for symmetry: there is no in-engine
+  CoreCLR probe, so the multiplayer id hash could not be compared by run.
+- **`InvariantGlobalization` in my harness's csproj changed the game's lists**: `AllRelics`/`AllPotions` are ordered by
+  id with the culture comparer, and `_` sorts differently under ICU and ordinal. It showed up as an "ORDER" difference
+  between the engine run and the harness and cost a detour; it is also a real hazard for a phone without ICU (noted in
+  mono-init-1.md section 5).
+- **First versions of the IL analysis were wrong in both directions**: treating every `ModelDb` call as a read flagged
+  all orbs (their base class only calls `ModelDb.GetId<T>()`) and reported a dependency circle; following instance
+  constructors flagged all 1867 types. The in-engine sweep (run every static constructor early, see which throw) is what
+  showed the final rule is exact for this version: 13 of 13.
+- **`build_kit.sh linux-x64` with the preview.7 pin no longer restores**: `NU1102: Unable to find package
+  Microsoft.AspNetCore.App.Runtime.linux-x64 with version (= 9.0.0-preview.7.24405.7)` (nearest is 24406.2). I assembled
+  the local Mono kits by hand from D1's `kit-linux-x64-mono-preview7` and from the CoreCLR kit plus the Mono I built.
+  Not fixed here (CI only builds the CoreCLR desktop kit).
+- **zsh**: `rm -f x-*.txt` aborts the whole command line when nothing matches; `grep` over the lab's logcat for one
+  string returned megabytes (three copies of the same log); `$?` after a pipe is the last command's.
+

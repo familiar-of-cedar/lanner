@@ -23,6 +23,7 @@ started with `DROIDDECK_DIRECT_DOTNET_DIR` pointing there. It holds:
 | `<files>/direct/aot/<appid>/` | **D2:** every `<Assembly>.dll.so` whose `<Assembly>.dll` is in the folder | hard links where possible |
 | `<files>/direct/native/<appid>/` | **D3:** every `*.so`, by its own name | the only way a Steam library gets in |
 | the game's `<asm>.runtimeconfig.json` | `direct.properties` (`key=value`), handed to the runtime at start | plus anything the host adds |
+| the kit | `Lanner.Direct.PreInit.dll`, our pre-init assembly (GPLv3, no game code; docs/direct/mono-init-1.md) | when it is there, `direct.properties` gets `STARTUP_HOOKS=Lanner.Direct.PreInit` and the runtime runs it before any game code: on Mono it reorders the game's generated model list so `ModelDb.Init` works; on CoreCLR it does nothing. `DROIDDECK_DIRECT_PREINIT=0` in `direct_env` composes an empty `STARTUP_HOOKS` (off), `=dry` only logs. Logcat tag `DirectPreInit` |
 
 ### For D2 (ahead-of-time compiled managed code)
 
