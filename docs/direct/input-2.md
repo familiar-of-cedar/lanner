@@ -278,7 +278,21 @@ of the save tree, proxy with `--env LANNER_STEAM_CENSUS=1`, on-screen pad on.
 | 9 | `tools/bench/direct_latency.py --region 0.36,0.655,0.13,0.09 --input pad:down --input pad:up --count 50` at the menu, then `direct_fight.py --with-latency 50` | rows `ok`; `toScreen` p50 against the 50 ms target and input-1's 38 ms budget | `unreadable`: PixelCopy cannot read the surface → tell D1 |
 | 10 | touch still works with the pad shown; returning from the background, the pad still works | | |
 
-## 9. Not done
+## 9. Build and CI
+
+| | |
+|---|---|
+| branch | `direct/pad-steam` from `direct/lab7` efa8d5c72; code head 5c4c4db43 (ed180355a plus a test-script change) |
+| Direct Steam shim and proxy | run **46457399717**, green on x86_64 and arm64 (the first run, 46456845168, failed in the packing test, which delivers every callback and now asks for the overlay notice to be passed on) |
+| Direct engine build | run **46456845179**, green: engine, aar, **host compile against the aar and its unit tests**, desktop proof (the engine itself is unchanged) |
+| Build APK | run **46456928343** on ed180355a with `direct_engine_run=46421586268` (lab 7's engine), green; `app-release.apk` sha256 `757b8112...350a85`, versionCode 19 as on the phone |
+| bench branch | `test/lab-8-prep` 9d8c33134, Build APK run **46456869960** green (its Python test job runs every `tools/tests/test_*.py`) |
+| files for the lab | artifact `direct-steam-x86_64` → `android-arm64/libsteam_api.so` (sha256 `847326b2...5bab56`), artifact `direct-steam-arm64` → `host/lanner-steam-proxy` (`14ca7439...48abbb`), `host/lanner-steam-run` (unchanged, `f5c965ca`); local copies under `~/projects/droiddeck/output/direct/pad-steam/ci/` |
+
+Local runs (this desktop): `tests/run.sh` 66 passed; `packing.sh` and `ifaces.sh` pass; `./gradlew :app:testDebugUnitTest --tests
+'com.droiddeck.launcher.direct.*'` with the Direct sources compiled in: 64 tests, 0 failures; `pad_engine.sh` four runs (section 4).
+
+## 10. Not done
 
 - Nothing was run on the phone; section 3's callback is INFERRED until check 1.
 - Option A's batching (one round trip per `RunFrame`) and option D's proxy window are not built.
