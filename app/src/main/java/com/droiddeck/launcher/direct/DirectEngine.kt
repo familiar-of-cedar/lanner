@@ -118,6 +118,8 @@ object DirectEngine {
         // The same choices the container engine runs with: the game is 2D, Forward+ only costs start-up time.
         "DROIDDECK_NATIVE_RENDERING_METHOD" to "mobile",
         "DROIDDECK_NATIVE_LOG_TIME" to "1",
+        // Pad presses reach the frame that read them (input_same_frame.py; ignored by an engine without that patch).
+        "DROIDDECK_NATIVE_INPUT_FLUSH" to "process",
         "SteamAppId" to plan.game.appId,
         "SteamGameId" to plan.game.appId,
     ) + extra

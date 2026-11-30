@@ -1,0 +1,258 @@
+# Lanner Direct, engine 1 (squad D1): Godot 4.5.1 + .NET as an Android process
+
+Issue #14. Branch `direct/engine`. Goal: Slay the Spire 2 (Godot 4.5.1, C#) runs as a real Android process of
+Lanner on the Pixel 10a, drawing to its own SurfaceView on the system Mali Vulkan driver, instead of
+container + Xwayland + gamescope + Vulkan bridge. No phone was used for anything in this document; every
+statement about the phone is marked as not yet checked.
+
+Interfaces for D2 (AOT), D3 (Steamworks proxy) and D4 (input): `docs/direct/interfaces.md`.
+
+## State
+
+| Piece | State | Evidence |
+|---|---|---|
+| Android arm64 engine library | builds, scripted, local and CI | `libgodot_android.so` 71.6 MB stripped, `check_so.sh` ok (milestone 1 on #14) |
+| Godot's Java half (aar) | builds from the same patched tree | `godot-lib.template_release.aar`, FileProvider and `libc++_shared.so` removed |
+| .NET kit for android-arm64 | builds (public NuGet packs only) | Mono 9.0.23, 194 files, `kit.json` |
+| Host activity in Lanner | written, compiles against the aar, unit tests pass, merges into the APK (no duplicate classes, one `libc++_shared.so`) | `:app:compileDebugKotlin`, `:app:checkDebugDuplicateClasses`, `:app:mergeDebugNativeLibs`, `DirectComposeTest` 9/9, `ExperimentsTest` 12/12 |
+| Desktop proof (same source + patches, linux-x86_64) | boots the game's pack to its own "Steam Error!" dialog without Steam | milestone 2 on #14, screenshots under `output/direct/engine/proof/` (outside the repo) |
+| Android emulator (x86_64) | engine builds for x86_64 (`check_so` ok); the emulator itself was not usable here | "Emulator result" below |
+| On the phone | nothing yet (phone unreachable during this work) | lab request below |
+
+## Build (deliverable 1)
+
+```
+tools/direct/engine/build.sh android-arm64     # libgodot_android.so + godot.syms + libc++_shared.so
+tools/direct/engine/build.sh android-x86_64    # the same for the emulator
+tools/direct/engine/build.sh aar               # Godot's Java library from the ABIs built before
+tools/direct/engine/build_kit.sh android-arm64 # the .NET kit
+tools/direct/engine/build.sh linux-x86_64      # desktop template, same source + patches, for the proof
+DIRECT_KIT_CORECLR=1 tools/direct/engine/build_kit.sh linux-x64
+```
+
+- Godot 4.5.1-stable, commit `f62fdbde15035c5576dad93e586201f4d41ef0cb` (checked), `template_release`,
+  `module_mono_enabled=yes`, `swappy=yes` (godot-swappy 2025-01-31 zip), NDK **28.1.13356709**, single compilation
+  unit, SCons cache in `$DIRECT_WORK/scons-cache`. Cold arm64 build: 4 min 6 s at 6 jobs on this desktop.
+- The library is linked unstripped so `godot.syms` (the map `DROIDDECK_NATIVE_PROF` reads, 133,765 symbols) can be
+  written, then stripped, as `native-engine-build.yml` does for the container engine.
+- `check_so.sh`: AArch64, dependencies only bionic system libraries + `libc++_shared.so`, JNI entry points
+  exported, native_compat, `vkCreateAndroidSurfaceKHR`, Swappy and the Direct switches present.
+- CI: `.github/workflows/direct-engine-build.yml`, on pushes to `direct/**` that touch the engine or host, and by
+  hand. Job `android` builds the library, aar and kit, uploads one artifact `direct-engine-android-arm64`
+  (no game files, no Steam library; the workflow checks), then compiles the host against it and runs the Direct
+  unit tests. Job `desktop` builds the linux-x86_64 template and runs a public C# test project
+  (`tools/native-engine/bench`) from a composed Direct folder. The existing "Build APK" workflow is unchanged
+  unless dispatched with `direct_engine_run=<run id>`, which puts that run's engine and kit into the APK
+  (and needs NDK 28 for the app, which `app/build.gradle` checks).
+
+### Which runtime runs C# on Android in Godot 4.5 (for D2)
+
+**Mono.** Godot 4.5.1's Android export loads `libmonosgen-2.0.so` from the APK (by bare name) and starts it through
+the CoreCLR-compatible hosting entry points that libmonosgen exports (`coreclr_initialize`,
+`coreclr_create_delegate`); it does not use hostfxr. Stock, it feeds every assembly to Mono as bytes read out of
+`res://.godot/mono/publish/<arch>/` inside the pack, JIT by default. The kit here is
+`Microsoft.NETCore.App.Runtime.Mono.android-arm64` 9.0.23 (the .NET 9 SDK's current one; the game targets .NET 9).
+
+What that means for D2: ahead-of-time code for this runtime is **Mono AOT** (`mono-aot-cross` from the same
+runtime pack version), as `<Assembly>.dll.so` images beside the assemblies; CoreCLR ReadyToRun images (what the
+game's Windows assemblies carry, and what `native-r2r` builds for the container) are not used by Mono, and
+DirectCompose strips that code so the files are plain IL. NativeAOT is not an option with Godot 4.5's loader.
+Because stock Godot loads assemblies as bytes (no path), Mono could not find AOT images at all; the Direct patch
+`direct_dotnet_dir.py` fixes that by starting the runtime with the assembly files by path.
+
+### Patches: fate of each on Android
+
+Container-engine patches (`tools/native-engine/patches/`, applied in `native-engine-build.yml` order by
+`tools/direct/engine/apply_patches.sh`):
+
+| Patch | Android | Why |
+|---|---|---|
+| `csharp_compat_classes.py` | kept | the game's C# must reach the Spine/FMOD stand-ins as it did the GDExtensions |
+| `rd_skip_redundant_set_binds.py` | kept | platform-neutral RenderingDevice saving; same Mali driver cost per bind |
+| `rd_pipeline_cache_save.py` | kept, more needed than before | Android kills processes without a clean exit just like the container's SIGKILL |
+| `main_rendering_method_env.py` | kept | the host sets `DROIDDECK_NATIVE_RENDERING_METHOD=mobile`; the game asks for Forward+ |
+| `logger_time_prefix.py` | kept | `DROIDDECK_NATIVE_LOG_TIME=1`, CLOCK_MONOTONIC, same clock as `System.nanoTime()` |
+| `canvas_poly_batch.py`, `canvas_texture_slots.py`, `canvas_quad_merge.py`, `canvas_group_hoist.py`, `canvas_reorder.py` | kept, off by default as in the container | renderer-side, platform-neutral; turned on with the same `DROIDDECK_NATIVE_*` switches through `--es direct_env` |
+| `canvas_batch_census.py`, `canvas_trace.py` | kept | diagnostics, off unless switched on |
+| `x11_steam_game.py` | **dropped on Android** (kept for the desktop proof) | a gamescope X property; Direct has no X server and no gamescope |
+| `input_same_frame.py` (D4, branch `direct/input`) | applied when present | D4's I1; the host sets `DROIDDECK_NATIVE_INPUT_FLUSH=process` |
+
+Direct-only patches (`tools/direct/engine/patches/`):
+
+| Patch | What |
+|---|---|
+| `direct_dotnet_dir.py` | `DROIDDECK_DIRECT_DOTNET_DIR`: the game's C# from a plain folder, runtime found there (`libcoreclr.so` or `libmonosgen-2.0.so`), started with the full assembly list, native search dirs and `direct.properties`; Mono AOT mode/options switches |
+| `android_direct_files.py` | with `DROIDDECK_DIRECT=1`, absolute paths use plain `FileAccessUnix`/`DirAccessUnix` instead of JNI round trips per read; `DROIDDECK_DIRECT_USER_DIR` / `DROIDDECK_DIRECT_CACHE_DIR` choose user:// and the cache folder |
+| `direct_pacing_env.py` | `DROIDDECK_DIRECT_SWAPPY`, `DROIDDECK_DIRECT_SWAPCHAIN_IMAGES`, `DROIDDECK_DIRECT_FRAME_QUEUE` (the pack's settings are desktop ones and not ours to edit) |
+| `android_lib_manifest.py` | removes Godot's FileProvider from the library manifest so it merges into Lanner, which has its own |
+
+### native_compat on bionic
+
+The `native_compat` module (`tools/native-engine/modules/native_compat`) is compiled into the library as a custom
+module, as in the container engine: the clean-room Spine stand-in (`spine_compat`, `native_skeleton_2d`, `skel/`),
+the FMOD stand-in (`fmod_compat`, `native_sound_bank`, `fsb/`), the render census and the `DROIDDECK_NATIVE_PROF`
+profiler (`prof/`). It compiled for bionic without source changes. The game's three `.gdextension` entries
+(Spine, FMOD, and its Steam extension list) are skipped and the module stands in, exactly as on the desktop proof
+(4 FMOD banks read: 2,105 sounds, 620 events). Not yet checked on bionic at run time: the profiler's
+`perf_event_open` / signal use under the app's SELinux domain, and FMOD stand-in output through Godot's Android
+audio driver (OpenSL ES in 4.5.1, not AAudio).
+
+## Host activity (deliverable 2)
+
+Two activities, both disabled in the manifest unless the build was given the engine
+(`@bool/direct_engine_present`), and gated by the experiment `direct-engine` (`Experiments.DIRECT_ENGINE`, off by
+default; the guest side ignores it). Proton and the ARM-engine path are untouched.
+
+- `DirectLaunchActivity` (main process, no engine classes; exported behind `android.permission.DUMP` like
+  `AgentStartActivity`): checks build + switch, finds the game, refuses without a Steamworks shim (unless
+  `--ez direct_allow_no_steam true`), unpacks the kit from `assets/direct/kit.zip` once per installed build,
+  builds the launch folder (`DirectCompose`, twin of `compose.py`), then starts:
+- `DirectEngineActivity` (`app/src/direct`, compiled only into Direct builds): Godot's own `GodotActivity` in a
+  separate process `:direct`, single instance, landscape, `preferMinimalPostProcessing`. It sets the environment
+  with `Os.setenv` before `super.onCreate` (fresh process, nothing has read it yet), loads .NET's Android crypto
+  library so its `JNI_OnLoad` runs, and lays Lanner's `OnScreenControls` over Godot's view; touches the pad does not
+  claim fall through to the game's view.
+- Input: `PadBridge` gets a `PadSink` (`DirectPad`); the merged pad state goes to `GodotLib.joybutton/joyhat/joyaxis`
+  as joypad 15, named `Lanner on-screen pad (Xbox 360 layout)`, so Godot's default Android mapping and the game's
+  Xbox glyphs apply. No fake-input ring, no Steam Input. Physical controllers reach Godot's own input handler.
+- Rendering: Godot's own SurfaceView + `vkCreateAndroidSurfaceKHR` on the system `libvulkan.so` (the Mali driver),
+  Mobile renderer.
+
+### Where the game's files are, seen from Android
+
+Same uid, plain files, no proot, no Storage Access Framework. `<files>` = `/data/user/0/<package>/files`.
+
+| Guest path (container) | Android path |
+|---|---|
+| `/root/.local/share/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.pck` | `<files>/linuxfs/root/.local/share/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.pck` |
+| `.../Slay the Spire 2/data_sts2_windows_x86_64/` (assemblies) | the same folder under `<files>/linuxfs/root/...` |
+| `/mnt/droiddeck-lib/<id>/steamapps/common/...` (added libraries) | the library's own host path (`SteamLibraries`) |
+| `/root/.local/share/SlayTheSpire2/` (user://: saves, settings, pipeline cache) | `<files>/linuxfs/root/.local/share/SlayTheSpire2/` (`DROIDDECK_DIRECT_USER_DIR`) |
+
+The game is found through `steamapps/appmanifest_2868840.acf` (`installdir`). Direct's own files:
+`<files>/direct/{kit,launch/<appid>/dotnet,aot/<appid>,native/<appid>,cache/<appid>,logs}`. The engine log is
+`<files>/direct/logs/godot.log`. Saves are shared with the container path on purpose (same files); the two must
+not run at once (not yet enforced: risk 6).
+
+## Frame pacing (deliverable 3)
+
+What 4.5.1 does on Android today, with the game's pack (desktop project settings, so Godot's Android defaults):
+Swappy on, `swappy_mode` 2, which 4.5.1 wires as `SwappyVk_setAutoSwapInterval(false)` +
+`SwappyVk_setAutoPipelineMode(false)`, i.e. a fixed swap interval with Swappy's pipeline mode on (one refresh of
+extra buffering between present and display); 3 swapchain images, frame queue 2, FIFO. `--max-fps` sets Swappy's
+swap interval (`swap_chain_set_max_fps`).
+
+Options, for lowest p99 and latency on the 10a's 60/120 Hz panel:
+
+1. **Swappy off, plain FIFO** (`DROIDDECK_DIRECT_SWAPPY=off`), 2 or 3 images, frame queue 2, `--max-fps` at the
+   target; Godot's own frame limiter sleeps at the end of the iteration. Lowest latency if the game holds the
+   rate; at 120 Hz a miss shows as a 16.7 ms frame. Simple and what D4's I6/I7 ask for.
+2. **Swappy, pipeline off** (mode 1 or 0 with auto pipeline): Swappy keeps choreographer-timed presents
+   (`VK_GOOGLE_display_timing`) for even pacing, no extra refresh of buffering when frames are fast.
+3. **Swappy as today** (mode 2): smoothest under load, one more refresh of latency. Keep only if 1 and 2 stutter.
+4. **Later (I8):** phase-lock the step start to `AChoreographer` vsync / frame-timeline deadlines (Android 13+
+   `AChoreographer_postVsyncCallback`, `AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos`) so present
+   lands just before SurfaceFlinger's latch; and `ANativeWindow_setFrameRate` / `Surface.setFrameRate` with the
+   chosen cap so the panel runs at 60 when the game is capped at 60 instead of 120 with every frame doubled.
+
+Plan: the lab A/Bs 1, 2, 3 at 60 and 120 with the bench's fight scenario (`--es direct_env
+"DROIDDECK_DIRECT_SWAPPY=off"` etc., `--es direct_args "--max-fps 60"`), reading frame times from `--print-fps`
+and `dumpsys SurfaceFlinger --latency <layer>` / `dumpsys gfxinfo`; default becomes the best p99 that meets D4's
+latency budget. Expected (not measured): 1 at 120 Hz if the fight holds 120, else 1 at 60 with
+`setFrameRate(60)`.
+
+## Off-phone proof (deliverable 4)
+
+Desktop (milestone 2 on #14): `tools/direct/engine/proof/run_local.sh` runs the linux-x86_64 build of the same
+source and patches on the game's own pack (v0.114.0, read in place), C# loaded through the Direct folder (no
+hostfxr), Vulkan Mobile renderer on lavapipe under a headless sway, in `bwrap --unshare-net` with a scratch HOME
+(real saves and Steam session untouched). Same result on CoreCLR 9.0.23, CoreCLR + test shim, and Mono (9.0
+preview pack, the last Mono published for linux-x64) + test shim: pack mounts, native_compat stands in, the
+runtime starts with 186 assemblies, the game's startup C# runs, about 1.0 s to its dialog.
+
+**What the game does without Steamworks:** calls `SteamAPI_IsSteamRunning`, then `SteamInternal_SteamAPI_Init`,
+retries twice 100 ms apart, then shows its own "Steam Error! Steam failed to initialize. Make sure you run the game
+from Steam." dialog with a Quit button. Its only skip is for editor builds. A clearly labelled local test shim
+that only ever says "Steam is not running" (`proof/steam_absent_shim.c`, never ships) gets exactly as far, so **no
+honest shim gets a boot to the main menu**; the menu needs D3's proxy to the real client on the phone.
+
+Shows: asset, script, runtime and stand-in loading with these patches; the Direct folder is where the Steamworks
+library is looked up; Mono's JIT runs the game's startup code. Does not show: the main menu or a fight, bionic,
+Mali, Mono 9.0.23 for Android, AOT images, the host activity.
+
+### Emulator
+
+See "Emulator result" at the end.
+
+## Risks and unknowns, ranked
+
+1. **Steam.** Without D3's proxy the game stops at its Steam dialog; everything past it (menu, saves, cloud) is
+   unproven in Direct. Highest.
+2. **Mono JIT speed and memory on the 10a.** The game was built for CoreCLR (tiered JIT, ReadyToRun). Mono's JIT
+   is slower to warm up and its code slower; until D2's AOT works, startup and first fights may stutter. Mono for
+   .NET 9 on Android is well supported (MAUI), but this game has not run on it.
+3. **Mali Vulkan with Godot's Mobile renderer, directly.** The container path goes through the bridge to the same
+   driver, so the shaders are known to compile; Direct adds Swappy, the Android surface and pre-rotation.
+   Pipeline-cache warmth is shared with the container (same user://) only if the driver/cache UUID matches.
+4. **Audio.** Godot 4.5.1 on Android uses OpenSL ES; the FMOD stand-in's output path through it is untested.
+5. **Process lifetime.** Android may kill `:direct` in the background; `rd_pipeline_cache_save.py` helps, but the
+   game's own saves happen on its schedule. Picture-in-picture and Lanner's session UI do not apply to `:direct`.
+6. **Both paths at once.** Direct and a container session share the game's save folder; launching one while the
+   other runs must be refused (not built yet).
+7. **libc++_shared.so.** The app ships one; the engine needs NDK 28's. A Direct APK must be built with NDK 28
+   (checked by `app/build.gradle`); Lanner's other native code then also gets NDK 28's libc++.
+8. **SELinux / W^X.** Mono's JIT needs anonymous executable memory (allowed for untrusted_app). Lanner targets
+   SDK 28, so even `execve` from app data is allowed; `dlopen` of D2's images and D3's shim from
+   `<files>/direct/` should load. Not yet seen on this phone's Android 17 build.
+9. **16 KB pages.** If the phone's kernel uses 16 KB pages, every native library (engine, Mono, D3's shim) must
+   be 16 KB aligned. The engine and Mono from NuGet: not checked.
+
+## First phone integration run (lab)
+
+Prerequisites: a Lanner APK from "Build APK" dispatched with `direct_engine_run=<id of a green Direct engine
+build run>` on `direct/engine`; Slay the Spire 2 installed in the container as today; the experiment
+`direct-engine` on (Settings, Advanced, Experiments).
+
+```sh
+P=chat.comb.lanner   # or the local suffix of the build
+adb shell getconf PAGE_SIZE
+adb shell am start -n $P/com.droiddeck.launcher.direct.DirectLaunchActivity \
+    --es direct_app_id 2868840 --ez direct_allow_no_steam true
+adb logcat -d -s DirectLaunch DirectEngine DirectPad godot GodotActivity mono monodroid | tail -200
+adb shell run-as $P cat files/direct/logs/godot.log | head -100
+adb shell run-as $P ls -la files/direct/launch/2868840/dotnet | head
+adb shell dumpsys SurfaceFlinger --list | grep -i direct
+adb exec-out screencap -p > direct-steam-dialog.png
+adb shell am force-stop $P
+```
+
+What it must show, in order: the launch folder built (`launch folder: sts2: ... game assemblies`); `:direct`
+process started; `direct: .NET assemblies from ...` and `direct: .NET runtime ... (Mono)` in godot.log; Vulkan on
+the Mali device with the Mobile renderer; `direct: frame pacing: Swappy on, mode 2`; `native_compat: module
+loaded`; the game's "Steam Error!" dialog on screen, and the on-screen pad's A pressing its Quit button. Then
+repeat with `--es direct_env "DROIDDECK_DIRECT_SWAPPY=off"` and `--es direct_args "--max-fps 60"`. If `run-as`
+is not available (release build), read the same through the app's existing log share.
+
+Once D3's shim is installed at `files/direct/native/2868840/libsteam_api64.so`: the same launch without
+`direct_allow_no_steam`, to the main menu, then the bench fight with the pacing A/B above.
+
+## Emulator result
+
+`tools/direct/engine/build.sh android-x86_64` builds (`libgodot_android.so` 75.1 MB, x86-64, `check_so` ok,
+5 min 11 s while another squad was also compiling). Lanner itself is `abiFilters 'arm64-v8a'` and its APK needs
+the container runtime inputs, so the emulator test used a throwaway harness APK outside the repository (a
+`GodotActivity` subclass that does what `DirectEngineActivity` does minus the pad, the same aar, the x86_64
+library, the android-x64 Mono kit, the game's pack and a composed Direct folder copied into its files with
+`run-as`).
+
+The emulator (37.3.10, Android 37 google_apis x86_64 image, KVM, headless) never reached a usable state:
+with `-gpu host` the host GPU was refused ("Your GPU cannot be used for hardware rendering") and system_server
+restarted in a loop; with `-gpu swiftshader_indirect` (with and without `-feature -ReadColorBufferDma`)
+SurfaceFlinger itself aborts every ~10 s in the emulator's gralloc mapper (`Assertion failed:
+!rcEnc->featureInfo()->hasReadColorBufferDma`, RegionSampling thread), which also resets the package manager
+under any app. So the harness never ran: **no emulator boot is shown.** This is an emulator/image problem on this
+host, not something the engine reached. An older system image (API 35/36 x86_64) may work; not tried, to keep
+the shared desktop's disk and CPU for the builds.
+
+D4's `input_same_frame.py` (from `origin/direct/input`) applies cleanly on top of the Android patch set
+(`apply_patches.sh` then the patch, all anchors found); the Android library has not been compiled with it yet.
