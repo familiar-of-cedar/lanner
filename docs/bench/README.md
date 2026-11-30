@@ -41,6 +41,32 @@ Every measurement uses the same harness so numbers are comparable and a ticket c
 - **Noise rule:** a difference counts only if it beats the control-to-control spread measured the same day, or
   repeats.
 
+### Direct (lab 8 prep)
+
+A Lanner Direct game is an Android process: Lanner's compositor never sees its frames and the container session's pad does
+not reach it, so `droiddeckctl latency` cannot time it (lab 7: "press-to-screen: not measured"). For Direct the bench uses
+`tools/bench/direct_fight.py` (one launch per fight, frames from `dumpsys SurfaceFlinger --latency`) and, with
+`--with-latency N`, `tools/bench/direct_latency.py`:
+
+- **Press:** the app's `direct-latency` agent method (app from `direct/pad-steam` or later; Debugging tools on) hands a pad
+  edge to the engine the way the on-screen pad does and logs `DirectProbe: press id=... input=pad:down t=<CLOCK_MONOTONIC ns>`.
+- **Changed frame:** the same method copies the watched region of the game's own surface (`PixelCopy`, 64 px a side, every few
+  ms) until it differs from the still picture by more than three times the noise it measured just before the press. The row
+  gives the window in which the game queued that frame (`lastSameUs` .. `changeUs` after the press).
+- **Panel:** the bench samples `dumpsys SurfaceFlinger --latency <game layer>` while the presses run and takes the actual
+  present time of the first frame that became ready inside that window. Same clock on both sides, no camera needed.
+- **Reported** in run.py's shape (`toScreen` p50 / p95 / p99, `toChangedFrame`, `statuses`, `byInput`, `endsAt: display`) plus
+  `queuedToScreen` (SurfaceFlinger's share) and `ambiguous` (presses whose window held two frames; `toScreenUpperBound` is
+  the pessimistic reading). Values are quantised to display ticks (8.33 ms at 120 Hz).
+- **Not the same instrument as the container probe:** that one ends at Lanner's own swapchain timing and sees every game
+  frame; this one samples. Compare Direct arms with each other first; against a container arm the difference must be larger
+  than one tick plus the same-day spread. A 240 fps camera on the touch dot remains the cross-check for both.
+- Each fight's record also has `pad`: Steam's overlay notices (as the shim logged and the proxy counted them), the Steam
+  Input calls that reached Steam, and the game's own `CONTROLLER DETECTED` lines (docs/direct/input-2.md on `direct/pad-steam`).
+
+Stand-alone, with a Direct game in front: `tools/bench/direct_latency.py --serial S --out DIR --region 0.36,0.655,0.13,0.09
+--input pad:down --input pad:up --count 50`.
+
 ## Tickets
 
 A track asks for phone time by opening a GitHub issue on `familiar-of-cedar/lanner` with the label `lab-request`

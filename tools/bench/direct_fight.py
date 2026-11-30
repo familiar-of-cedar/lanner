@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Lab-7 bench arm for Lanner Direct: one launch per fight, the scripted fight driven by touch, frames from SurfaceFlinger.
 
-Why it is not run.py's screen mode: on Direct with Steam the on-screen pad does not reach the game, and Save and Quit hangs
+Lab 8 prep: --with-latency N measures press-to-screen with the Direct probe (direct_latency.py; needs an app from
+direct/pad-steam or later) at the menu and at the start of each fight, and every fight records what the shim logged
+about Steam's overlay notice and how many Steam Input calls reached Steam (the checks docs/direct/input-2.md asks for).
+
+Why it is not run.py's screen mode: on Direct with Steam the on-screen pad did not reach the game in lab 7, and Save and Quit hangs
 the game on the way back to the main menu (lab 7), so a fight cannot be repeated inside one launch. Each fight is therefore
 the first of its launch: Direct is started on a COPY of the user folder with the abort guard, Continue is tapped, the same
 nine cards as scenarios/fight.json are dragged, and the engine process is killed. Frame times are the intervals between
@@ -18,6 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchlib  # noqa: E402
+import direct_latency  # noqa: E402
 
 PACKAGE = "chat.comb.lanner"
 FILES = f"/data/user/0/{PACKAGE}/files"
@@ -39,6 +44,7 @@ ENEMY = (1760, 670)
 PLAY = (1200, 450)
 END_TURN = (2040, 890)
 CONTINUE = (1101, 733)
+MENU_NEUTRAL = (1900, 350)
 PIP_FROM, PIP_TO = (2060, 830), (500, 250)
 BAR_Y, BAR_X0, BAR_X1 = 754, 1628, 1908
 DRAG_MS = 400
@@ -206,7 +212,7 @@ class Arm:
         self.nap(2)
         state = self.thermal()
         self.log(f"fight {index}: menu {menu[0] / 1000:.1f} s after am start (game's own figure {menu[1]} ms), MemAvailable {state['mem_available_mb']} MB, {state['battery_c']} C")
-        return {"launch_to_menu_ms": round(menu[0]), "game_time_to_menu_ms": menu[1], "at_menu": state, "direct_env": env}
+        return {"launch_to_menu_ms": round(menu[0]), "menu_at_ms": round(start + menu[0]), "game_time_to_menu_ms": menu[1], "at_menu": state, "direct_env": env}
 
     def sampler_start(self):
         script = (f"touch {SAMPLER}.run; L=$(dumpsys SurfaceFlinger --list | grep -o -E '[0-9a-f]+ SurfaceView\\[[^]]*DirectEngineActivity\\]\\(BLAST\\)#[0-9]+' | head -1); "
@@ -266,6 +272,14 @@ class Arm:
         if before["status"] is not None and before["status"] >= self.args.max_thermal_status:
             raise Abort(f"thermal status {before['status']} before fight {index}")
         record = {"index": index, "before": before, **self.launch(index)}
+        latency = {}
+        if self.args.with_latency:
+            latency["menu"] = self.latency(f"menu-f{index}", self.args.menu_region, "pad:down", "pad:up")
+            # a touch puts the game back into mouse mode before Continue is tapped (an empty part of the menu picture:
+            # look at shots/f1-menu-neutral.png on the first run)
+            self.swipe(*MENU_NEUTRAL, *MENU_NEUTRAL, 60)
+            self.screen(f"f{index}-menu-neutral")
+            self.nap(1)
         self.swipe(*CONTINUE, *CONTINUE, 100)
         hp = None
         deadline = time.time() + 60
@@ -277,6 +291,14 @@ class Arm:
         if hp is None or abs(hp - 1.0) > 0.035:
             raise Abort(f"fight {index}: the fight is not at its start (enemy bar {hp})")
         self.nap(3)
+        if self.args.with_latency:
+            latency["fight"] = self.latency(f"fight-f{index}", self.args.fight_region, "pad:right", "pad:left")
+            self.swipe(*PLAY, *PLAY, 60)
+            self.nap(1.5)
+            after_presses = self.enemy_hp(self.screen(f"f{index}-after-latency"))
+            if after_presses is None or abs(after_presses - 1.0) > 0.035:
+                raise Abort(f"fight {index}: the latency presses changed the fight (enemy bar {after_presses})")
+        record["latency"] = latency
         self.sampler_start()
         if self.args.with_power:
             self.power_start(120)
@@ -307,6 +329,9 @@ class Arm:
         logcat = subprocess.run(["adb", "-s", self.serial, "logcat", "-b", "all", "-v", "epoch", "-d"], capture_output=True, timeout=120).stdout
         (self.dir / f"logcat-f{index}.txt").write_bytes(logcat)
         guard = [line for line in logcat.decode(errors="replace").splitlines() if "DirectSaveGuard" in line and "inline cache" not in line]
+        shim_lines = [line.split("lanner-steam:")[-1].strip()[:240] for line in logcat.decode(errors="replace").splitlines()
+                      if " lanner-steam: " in line and ("GameOverlayActivated_t" in line or "Steam Input:" in line or "answered in this process" in line)]
+        pad_lines = [line.split("DirectPad:")[-1].strip()[:120] for line in logcat.decode(errors="replace").splitlines() if " DirectPad: " in line]
         pid = self.kill_engine()
         proxy = self.rootfs("guest", "cat /tmp/lanner-steam-2868840.log; echo ---; ps -ef | grep lanner-steam-proxy | grep -v grep | wc -l", timeout=60)
         (self.dir / f"proxy-f{index}.log").write_text(proxy)
@@ -317,6 +342,7 @@ class Arm:
                        "guard": [line.split("DirectSaveGuard:")[-1].strip()[:200] for line in guard],
                        "guard_alarm": any("ALARM" in line for line in guard),
                        "proxy_reaped": "proxy reaped" in proxy, "copies_from_cloud": godot.count(" from cloud to local"),
+                       "pad": pad_evidence(proxy, shim_lines, pad_lines, godot, end - record.get("menu_at_ms", start)),
                        "cards_played_log": len(re.findall(r"(?m)^\[INFO\].*[Pp]lay", godot)),
                        "real_tree_identical": same})
         record.update(analyse(sf.read_text(), steps, start, end, self.args.hz))
@@ -329,6 +355,15 @@ class Arm:
         if record["guard_alarm"]:
             raise Abort("save guard ALARM")
         return record
+
+    def latency(self, name, region, first, second):
+        """Press-to-screen with the Direct probe; never aborts the fight (a build without the probe just records the error)."""
+        try:
+            result = direct_latency.measure(self.serial, self.dir, name, region, [first, second], self.args.with_latency)
+        except Exception as problem:  # noqa: BLE001 - the fight goes on without the figure
+            result = {"ok": False, "error": {"code": "BENCH", "message": str(problem)[:200]}}
+        self.log(f"latency {name}: toScreen {result.get('toScreen')}, toChangedFrame {result.get('toChangedFrame')}, statuses {result.get('statuses')}, error {result.get('error')}")
+        return result
 
     def run(self):
         ok = True
@@ -344,6 +379,22 @@ class Arm:
         (self.dir / "summary.json").write_text(json.dumps(summary, indent=1))
         self.log("arm: " + json.dumps(summary["arm"]))
         return 0 if ok else 1
+
+
+def pad_evidence(proxy_log, shim_lines, pad_lines, godot_log, seconds_ms):
+    """What lab 8 has to read about the pad (docs/direct/input-2.md): Steam's overlay notices as the shim logged them and as
+    the proxy counted them, the Steam Input calls that reached Steam, and the game's own controller lines."""
+    calls = {name: int(count) for count, name in re.findall(r"census: (\d+) SteamAPI_ISteamInput_(\w+)", proxy_log)}
+    notices = re.search(r"census: (\d+) of callback 331", proxy_log)
+    first = re.search(r"census: first callback 331 \(GameOverlayActivated_t, active (\d+)\)", proxy_log)
+    return {"overlay_notices_from_steam": int(notices.group(1)) if notices else 0,
+            "first_overlay_notice_active": int(first.group(1)) if first else None,
+            "shim": shim_lines[:12], "direct_pad": pad_lines[:4], "steam_input_calls": calls,
+            # with the game's controller step running, GetConnectedControllers is asked once a second; lab 7 had 2 in 139 s
+            "connected_controllers_asked": calls.get("GetConnectedControllers", 0),
+            "steam_input_polled_per_frame": calls.get("RunFrame", 0) > 0,
+            "controller_detected": re.findall(r"CONTROLLER DETECTED: (\S+)", godot_log)[:4],
+            "session_s": round(seconds_ms / 1000.0, 1)}
 
 
 def parse_sf(text):
@@ -417,7 +468,11 @@ def arm_stats(fights, skip_first=True):
             "watts": mean(lambda f: (f.get("power") or {}).get("total_w")),
             "battery_c_end": mean(lambda f: f["after"]["battery_c"]), "thermal_status_max": max(f["after"]["status"] or 0 for f in used),
             "mem_available_min_mb": min(f["mem_available_min_mb"] for f in used if f["mem_available_min_mb"] is not None),
-            "launch_to_menu_s": mean(lambda f: f["launch_to_menu_ms"] / 1000.0)}
+            "launch_to_menu_s": mean(lambda f: f["launch_to_menu_ms"] / 1000.0),
+            "press_p50_ms": {place: mean(lambda f, place=place: (((f.get("latency") or {}).get(place) or {}).get("toScreen") or {}).get("p50Ms"))
+                             for place in ("menu", "fight")},
+            "press_p95_ms": {place: mean(lambda f, place=place: (((f.get("latency") or {}).get(place) or {}).get("toScreen") or {}).get("p95Ms"))
+                             for place in ("menu", "fight")}}
 
 
 def main():
@@ -429,6 +484,9 @@ def main():
     parser.add_argument("--env", default="", help="extra direct_env entries, ';' separated")
     parser.add_argument("--hz", type=float, default=60.0, help="the arm's target rate, for the pacing figures")
     parser.add_argument("--with-power", action="store_true")
+    parser.add_argument("--with-latency", type=int, default=0, metavar="N", help="N pad presses with the Direct probe at the menu and at each fight's start")
+    parser.add_argument("--menu-region", default="0.36,0.655,0.13,0.09", help="run.py's: the menu entries the focus moves over")
+    parser.add_argument("--fight-region", default="0.535,0.62,0.03,0.11", help="run.py's: the hand, where the selected card rises")
     parser.add_argument("--max-thermal-status", type=int, default=3)
     parser.add_argument("--real-baseline", required=True, help="full manifest of the real save tree; compared after every fight")
     parser.add_argument("--reanalyse", action="store_true")

@@ -339,3 +339,21 @@ and the per-fight `thermal_end` records what each fight ran at.
 4. End with `--stop` (or `--stop-after`) so the session, the cap and the switches are put back.
 5. A run that dies leaves a session up with no marker: quit the game from its menu, `droiddeckctl stop`, put `settings.save` back
    from `/root/lab4-settings-backup/` and check the hash.
+
+## Direct arms (`direct_fight.py`, `direct_latency.py`)
+
+`direct_fight.py --serial S --out DIR --name ARM --real-baseline R0-real.txt [--env "K=V;K=V"] [--with-power] [--with-latency 50]`
+runs one launch per fight on the copy of the user folder (lab 7's method, `docs/research/direct-lab-7.md`). New for lab 8:
+
+- `--with-latency N`: N pad presses with the Direct probe at the menu (`pad:down` / `pad:up`, `--menu-region`) and at each
+  fight's start (`pad:right` / `pad:left`, `--fight-region`), after two warm-up presses (the game spends its first pad press
+  on switching to controller mode). Needs an app from `direct/pad-steam` or later; with an older app the fight still runs and
+  the record carries the error (`UNKNOWN_COMMAND`). The fight is aborted if the presses moved the enemy's health bar.
+  A tap on an empty part of the picture puts the game back into mouse mode afterwards: check `shots/f1-menu-neutral.png`
+  once and move `MENU_NEUTRAL` if it hit something.
+- every fight's record has `pad` (overlay notices, Steam Input calls, `CONTROLLER DETECTED`), and `arm.press_p50_ms`.
+- A/B the pad switches through `--env`: `LANNER_STEAM_OVERLAY_NOTICES=pass` (lab 7's behaviour: pad dead),
+  `LANNER_STEAM_INPUT=none`, `DROIDDECK_DIRECT_PAD_DEVICE=0`.
+
+`direct_latency.py` is the probe alone (see `docs/bench/README.md`, "Direct"). `tools/tests/test_bench_direct_latency.py`
+covers the join and the record.
