@@ -56,8 +56,15 @@ class DirectLaunchActivity : Activity() {
             unpackKit(plan.paths.kit)
             for (dir in listOf(plan.paths.logs, plan.paths.cache, plan.userDir)) dir.mkdirs()
             val natives = plan.paths.native.listFiles { f -> f.isFile && f.name.endsWith(".so") }.orEmpty().map { it to it.name }
+            val managed = plan.paths.managed.listFiles { f -> f.isFile && f.name.endsWith(".dll") }.orEmpty().map { it to it.name }
             val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
-                aot = plan.paths.aot.takeIf { it.isDirectory }, natives = natives)
+                aot = plan.paths.aot.takeIf { it.isDirectory }, natives = natives, managed = managed)
+            val binds = DirectCompose.steamBinding(File(plan.paths.dotnet, "Steamworks.NET.dll"))
+            if (binds != null && natives.none { it.second == "lib$binds.so" }) {
+                throw IllegalStateException("The game's Steamworks.NET.dll binds $binds but ${plan.paths.native} has no lib$binds.so " +
+                    "(${natives.joinToString { it.second }.ifEmpty { "no libraries" }}). The shim's name must follow the assembly; " +
+                    "the Windows depot's copy also packs callbacks to 8 bytes, so put the Linux Steamworks.NET.dll in ${plan.paths.managed} (docs/direct/steam-2.md).")
+            }
             Log.i(TAG, "launch folder: ${report.line()} in ${(System.nanoTime() - started) / 1_000_000} ms")
             val extraArgs = intent.getStringExtra(DirectEngine.EXTRA_ARGS).orEmpty().split(' ').filter { it.isNotBlank() }
             val log = File(plan.paths.logs, "godot.log")

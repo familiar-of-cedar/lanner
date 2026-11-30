@@ -2,6 +2,7 @@
 """Lanner Direct: build the folder the engine runs the game's C# from (DROIDDECK_DIRECT_DOTNET_DIR).
 
     compose.py --game-dir DIR --kit KIT --out OUT [--machine arm64|x64] [--aot DIR] [--native FILE[:NAME]]...
+               [--managed FILE[:NAME]]...
 
 The reference for what the host activity does on the phone (DirectCompose.kt follows it), and what the
 off-phone proofs use. OUT gets, as hard links where the filesystem allows and copies otherwise:
@@ -12,6 +13,12 @@ off-phone proofs use. OUT gets, as hard links where the filesystem allows and co
   * the game's other managed assemblies from data_<name>_windows_x86_64 or data_<name>_linuxbsd_x86_64 next to
     the pack, made portable as droiddeck-native-godot does (machine relabelled, Windows ReadyToRun code dropped
     so the image is plain IL). Nothing native is taken from the game: no Steam library, no extension libraries.
+  * --managed FILE[:NAME]: a managed assembly that REPLACES the game's assembly of that name (the game's own is
+    then not taken), made portable the same way. Squad D3's use: the Linux build of Steamworks.NET
+    (tools/direct/steam/fetch-steamworks-net.sh), because the Windows depot's copy lays callback structs out
+    with 8-byte packing and Valve's Linux library (and the shim) deliver them with 4-byte packing. The Linux build
+    binds `steam_api`, so the shim must then be placed as libsteam_api.so. Refused if the game has no assembly
+    of that name (a wrong file name must not be added silently).
   * --aot DIR: every `<Assembly>.dll.so` (Mono ahead-of-time image, squad D2) found there whose assembly is in OUT.
   * --native FILE[:NAME]: a native library placed as NAME (default: its own name), e.g. squad D3's
     libsteam_api.so shim as `--native shim.so:libsteam_api64.so`. compose never puts a Steam library there itself.
@@ -81,7 +88,7 @@ def place(src, dst):
         shutil.copy2(src, dst)
 
 
-def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties=()):
+def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties=(), managed=()):
     game_dir, kit, out = (os.path.abspath(p) for p in (game_dir, kit, out))
     asm, src_dir = data_dir(game_dir)
     if os.path.isdir(out):
@@ -92,6 +99,11 @@ def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties
         place(os.path.join(kit, n), os.path.join(out, n))
     kit_lower = {n.lower() for n in kit_names}
     taken, patched, skipped, mixed, cfg = [], {}, [], [], {}
+    override = {}
+    for spec in managed:
+        path, _, name = spec.partition(":")
+        override[(name or os.path.basename(path)).lower()] = os.path.abspath(path)
+    replaced = {}
     for name in sorted(os.listdir(src_dir)):
         src = os.path.join(src_dir, name)
         low = name.lower()
@@ -104,6 +116,9 @@ def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties
         elif low in ENGINE_ASSEMBLIES or low in kit_lower or not NG["is_managed"](src):
             skipped.append(name)
         else:
+            if low in override:
+                replaced[name] = override.pop(low)
+                src = replaced[name]
             with open(src, "rb") as f:
                 data = f.read()
             try:
@@ -121,6 +136,8 @@ def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties
                     f.write(fixed)
                 patched[name] = note
             taken.append(name)
+    if override:
+        raise SystemExit("compose: --managed %s: the game has no such assembly in %s to replace" % (", ".join(sorted(override)), src_dir))
     if not os.path.isfile(os.path.join(out, asm + ".dll")):
         raise SystemExit("compose: the game's assembly %s.dll was not found in %s" % (asm, src_dir))
     aot_taken = []
@@ -148,7 +165,7 @@ def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties
     packs = sorted(n for n in os.listdir(game_dir) if n.lower().endswith(".pck"))
     report = {"assembly": asm, "data": out, "source": src_dir, "pack": os.path.join(game_dir, packs[0]) if packs else None,
               "machine": machine, "kit": kit, "kit_files": len(kit_names), "game_assemblies": taken, "patched": patched,
-              "mixed_mode": mixed, "aot_images": aot_taken, "native": natives, "properties": props, "skipped": len(skipped)}
+              "mixed_mode": mixed, "managed_replaced": sorted(replaced), "aot_images": aot_taken, "native": natives, "properties": props, "skipped": len(skipped)}
     with open(os.path.join(out, "direct-launch.json"), "w") as f:
         json.dump(report, f, indent=1)
     return report
@@ -162,11 +179,13 @@ def main(argv=None):
     ap.add_argument("--machine", choices=sorted(MACHINES), default="arm64")
     ap.add_argument("--aot")
     ap.add_argument("--native", action="append", default=[])
+    ap.add_argument("--managed", action="append", default=[])
     ap.add_argument("--property", action="append", default=[])
     a = ap.parse_args(argv)
-    r = compose(a.game_dir, a.kit, a.out, a.machine, a.aot, a.native, a.property)
-    print("compose: %s: %d kit files, %d game assemblies (%d made portable), %d ahead-of-time images, native %s -> %s" % (
-        r["assembly"], r["kit_files"], len(r["game_assemblies"]), len(r["patched"]), len(r["aot_images"]),
+    r = compose(a.game_dir, a.kit, a.out, a.machine, a.aot, a.native, a.property, a.managed)
+    print("compose: %s: %d kit files, %d game assemblies (%d made portable%s), %d ahead-of-time images, native %s -> %s" % (
+        r["assembly"], r["kit_files"], len(r["game_assemblies"]), len(r["patched"]),
+        ", replaced: " + ",".join(r["managed_replaced"]) if r["managed_replaced"] else "", len(r["aot_images"]),
         r["native"] or "none", r["data"]))
     return 0
 

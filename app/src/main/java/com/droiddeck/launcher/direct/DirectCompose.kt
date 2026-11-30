@@ -28,9 +28,11 @@ object DirectCompose {
              val vtableFixups: Boolean, val nativeHeaderAt: Int, val readyToRun: Boolean)
 
     class Report(val assembly: String, val kitFiles: Int, val gameAssemblies: List<String>, val patched: Map<String, String>,
-                 val mixedMode: List<String>, val aotImages: List<String>, val natives: List<String>, val reused: Boolean) {
+                 val mixedMode: List<String>, val aotImages: List<String>, val natives: List<String>, val reused: Boolean,
+                 val replaced: List<String> = emptyList()) {
         fun line() = "$assembly: $kitFiles kit files, ${gameAssemblies.size} game assemblies (${patched.size} made portable), " +
             "${aotImages.size} ahead-of-time images, native ${natives.ifEmpty { listOf("none") }.joinToString(",")}" +
+            (if (replaced.isEmpty()) "" else ", replaced ${replaced.joinToString(",")}") +
             if (reused) " (unchanged since the last launch)" else ""
     }
 
@@ -103,6 +105,26 @@ object DirectCompose {
         return out to notes.joinToString(", ")
     }
 
+    /**
+     * The native library name Steamworks.NET binds, from the composed assembly: `steam_api64` for the Windows build, `steam_api`
+     * for the Linux one (Steamworks.NET's platform define picks the name and the callback packing together, 8 or 4 bytes).
+     * Null when the file has neither (no Steamworks.NET). Plain byte search of the metadata string heap: the Windows build's
+     * module reference "steam_api64" is a NUL-terminated string there, the Linux build's is "steam_api".
+     */
+    fun steamBinding(assembly: File): String? {
+        if (!assembly.isFile) return null
+        val data = assembly.readBytes()
+        fun has(s: String): Boolean {
+            val needle = s.toByteArray(Charsets.US_ASCII) + 0
+            outer@ for (i in 0..data.size - needle.size) {
+                for (j in needle.indices) if (data[i + j] != needle[j]) continue@outer
+                return true
+            }
+            return false
+        }
+        return when { has("steam_api64") -> "steam_api64"; has("steam_api") -> "steam_api"; else -> null }
+    }
+
     /** `data_<name>_windows_x86_64` (the depot Lanner installs) or `data_<name>_linuxbsd_x86_64` next to the pack. */
     fun dataDir(gameDir: File): Pair<String, File>? {
         val hits = gameDir.listFiles { f -> f.isDirectory && f.name.startsWith("data_") }.orEmpty().mapNotNull { dir ->
@@ -126,13 +148,17 @@ object DirectCompose {
      * @param kit the kit folder (runtime library, framework assemblies, GodotSharp.dll)
      * @param aot a folder of `<Assembly>.dll.so` images, or null
      * @param natives native libraries to place, as (file, name in the folder)
+     * @param managed managed assemblies that REPLACE the game's own of that name, as (file, name in the folder): squad D3's
+     *   Linux build of Steamworks.NET (4-byte callback packing, binds `steam_api`; the Windows depot's copy packs to 8
+     *   and would misread what the shim delivers). The game must have an assembly of that name, else this refuses.
      * @param properties extra `key=value` runtime properties, after the game's own
      */
     fun compose(gameDir: File, kit: File, out: File, aot: File? = null, natives: List<Pair<File, String>> = emptyList(),
-                properties: Map<String, String> = emptyMap(), machine: Int = ARM64): Report {
+                properties: Map<String, String> = emptyMap(), machine: Int = ARM64,
+                managed: List<Pair<File, String>> = emptyList()): Report {
         val (assembly, source) = dataDir(gameDir) ?: throw IllegalStateException("no data_<name>_<platform>_x86_64 folder in $gameDir")
         val stamp = File(out, ".direct-inputs")
-        val mark = fingerprint(listOfNotNull(kit, source, aot) + natives.map { it.first }) + "|" + properties.hashCode() + "|" + machine
+        val mark = fingerprint(listOfNotNull(kit, source, aot) + natives.map { it.first } + managed.map { it.first }) + "|" + properties.hashCode() + "|" + machine
         if (stamp.isFile && stamp.readText() == mark && File(out, "$assembly.dll").isFile) {
             val names = out.list().orEmpty().toSet()
             return Report(assembly, 0, emptyList(), emptyMap(), emptyList(), names.filter { it.endsWith(".dll.so") },
@@ -148,20 +174,28 @@ object DirectCompose {
         val patched = LinkedHashMap<String, String>()
         val mixed = ArrayList<String>()
         val props = LinkedHashMap<String, String>()
+        val override = managed.associateBy({ it.second.lowercase() }, { it.first }).toMutableMap()
+        val replaced = ArrayList<String>()
         for (f in source.listFiles { f -> f.isFile }.orEmpty().sortedBy { it.name }) {
             val low = f.name.lowercase()
             if (low == "${assembly.lowercase()}.runtimeconfig.json") { props.putAll(configProperties(f.readText())); continue }
             if (low in ENGINE_ASSEMBLIES || low in kitNames || !(low.endsWith(".dll") || low.endsWith(".exe"))) continue
-            val data = f.readBytes()
-            if (peInfo(data) == null) continue
+            val replacement = override.remove(low)
+            if (replacement != null) replaced += f.name
+            val data = (replacement ?: f).readBytes()
+            if (peInfo(data) == null) {
+                if (replacement != null) throw IllegalStateException("${replacement.name} is not a .NET assembly")
+                continue
+            }
             val fixed = try { portable(data, machine) } catch (e: MixedMode) {
                 if (low == "${assembly.lowercase()}.dll") throw IllegalStateException("${f.name} is a mixed-mode assembly")
                 mixed += f.name
                 continue
             }
-            if (fixed == null) place(f, File(out, f.name)) else { File(out, f.name).writeBytes(fixed.first); patched[f.name] = fixed.second }
+            if (fixed == null) place(replacement ?: f, File(out, f.name)) else { File(out, f.name).writeBytes(fixed.first); patched[f.name] = fixed.second }
             taken += f.name
         }
+        if (override.isNotEmpty()) throw IllegalStateException("the game has no ${override.keys.joinToString()} in $source to replace")
         if (!File(out, "$assembly.dll").isFile) throw IllegalStateException("$assembly.dll was not found in $source")
         val present = out.list().orEmpty().mapTo(HashSet()) { it.lowercase() }
         val images = ArrayList<String>()
@@ -177,7 +211,7 @@ object DirectCompose {
             for ((k, v) in props.toSortedMap()) append(k).append('=').append(v).append('\n')
         })
         stamp.writeText(mark)
-        return Report(assembly, kitFiles.size, taken, patched, mixed, images, natives.map { it.second }, reused = false)
+        return Report(assembly, kitFiles.size, taken, patched, mixed, images, natives.map { it.second }, reused = false, replaced = replaced)
     }
 
     /** `runtimeOptions.configProperties` of a runtimeconfig.json, as strings; no JSON library so this stays plain JVM. */

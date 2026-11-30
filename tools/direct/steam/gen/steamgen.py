@@ -396,11 +396,30 @@ def gen_test(funcs):
 
 def gen_layout(api):
     """A program that prints static_asserts of every SDK struct's size and alignment as this compiler lays it out.
-    Run on one ABI, compiled on the others: a difference fails the build."""
-    names = [s["struct"] for s in api["structs"]] + [s["struct"] for s in api["callback_structs"]]
+    Run on one ABI, compiled on the others: a difference fails the build.
+    `steam-layout --json` instead prints, for every struct that has a callback id or public fields, its size and the
+    offset and size of each public field, as the host's compiler lays them out under Valve's Linux packing (4 for
+    callback structs): the reference the managed side's Marshal layout is tested against (tests/managed)."""
+    structs = [(s, s["callback_id"]) for s in api["callback_structs"]] + [(s, 0) for s in api["structs"]]
     skip = set(model.OPAQUE_STRUCTS) - {"SteamNetworkingMessage_t"}
-    o = [HEAD, SDK_INCLUDES, "#include <cstdio>\nint main()\n{\n"]
-    for n in sorted(set(names) - skip):
+    names = sorted({s["struct"] for s, _ in structs} - skip)
+    union_members = {"SteamNetworkingConfigValue_t"}  # its fields live in an anonymous union: no offsetof by name
+    o = [HEAD, "#pragma GCC diagnostic ignored \"-Winvalid-offsetof\"\n", SDK_INCLUDES,
+         "#include <cstdio>\n#include <cstring>\n#include <cstddef>\n"]
+    o.append("static void layout_json()\n{\n    bool first = true;\n    printf(\"[\\n\");\n")
+    by = {s["struct"]: (s, i) for s, i in structs}
+    for n in names:
+        s, cid = by[n]
+        fields = [] if n in union_members else [f for f in s["fields"] if not f.get("private")]
+        o.append(f'    printf("%s{{\\"name\\":\\"{n}\\",\\"id\\":{cid},\\"size\\":%zu,\\"fields\\":[", first ? "" : ",\\n", sizeof({n}));\n    first = false;\n')
+        for k, f in enumerate(fields):
+            fn = f["fieldname"]
+            o.append(f'    printf("{"," if k else ""}{{\\"name\\":\\"{fn}\\",\\"offset\\":%zu,\\"size\\":%zu}}", '
+                     f'offsetof({n}, {fn}), sizeof((({n} *)0)->{fn}));\n')
+        o.append('    printf("]}");\n')
+    o.append('    printf("\\n]\\n");\n}\n')
+    o.append("int main(int argc, char **argv)\n{\n    if (argc > 1 && !strcmp(argv[1], \"--json\")) {\n        layout_json();\n        return 0;\n    }\n")
+    for n in names:
         o.append(f'    printf("static_assert(sizeof({n}) == %zu && alignof({n}) == %zu, \\"{n}\\");\\n", '
                  f"sizeof({n}), alignof({n}));\n")
     o.append("    return 0;\n}\n")

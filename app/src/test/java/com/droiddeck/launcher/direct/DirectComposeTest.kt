@@ -118,6 +118,54 @@ class DirectComposeTest {
         assertTrue(out.list()!!.none { it.contains("steam_api", ignoreCase = true) })
     }
 
+    private fun steamworks(binds: String) = assembly(DirectCompose.AMD64, 0x1) + (binds + "\u0000").toByteArray()
+
+    @Test fun managedOverrideReplacesTheGamesAssemblyAndIsReported() {
+        val game = tmp.newFolder("game")
+        val data = File(game, "data_sts2_windows_x86_64").apply { mkdirs() }
+        File(data, "sts2.dll").writeBytes(assembly(DirectCompose.AMD64, 0x1))
+        File(data, "Steamworks.NET.dll").writeBytes(steamworks("steam_api64"))  // the Windows depot's: 8-byte packing
+        val kit = tmp.newFolder("kit")
+        File(kit, "GodotSharp.dll").writeBytes(assembly(0x14C, 0x1))
+        val linux = File(tmp.newFolder("managed"), "Steamworks.NET.dll").apply { writeBytes(steamworks("steam_api")) }
+        val shim = File(tmp.newFolder("native"), "libsteam_api.so").apply { writeText("shim") }
+        val out = File(tmp.root, "out")
+
+        val plain = DirectCompose.compose(game, kit, File(tmp.root, "plain"), natives = listOf(shim to shim.name))
+        assertEquals("steam_api64", DirectCompose.steamBinding(File(tmp.root, "plain/Steamworks.NET.dll")))
+        assertTrue(plain.replaced.isEmpty())
+
+        val report = DirectCompose.compose(game, kit, out, natives = listOf(shim to shim.name), managed = listOf(linux to "Steamworks.NET.dll"))
+        assertEquals(listOf("Steamworks.NET.dll"), report.replaced)
+        assertTrue(report.line().contains("replaced Steamworks.NET.dll"))
+        assertTrue("both assemblies are in the folder", report.gameAssemblies.containsAll(listOf("sts2.dll", "Steamworks.NET.dll")))
+        assertEquals("the game's own copy is not taken", "steam_api", DirectCompose.steamBinding(File(out, "Steamworks.NET.dll")))
+        // the override is an input of the launch folder: changing it rebuilds
+        assertTrue(DirectCompose.compose(game, kit, out, natives = listOf(shim to shim.name), managed = listOf(linux to "Steamworks.NET.dll")).reused)
+        linux.writeBytes(steamworks("steam_api") + byteArrayOf(1, 2, 3))
+        linux.setLastModified(linux.lastModified() + 5000)
+        assertFalse(DirectCompose.compose(game, kit, out, natives = listOf(shim to shim.name), managed = listOf(linux to "Steamworks.NET.dll")).reused)
+    }
+
+    @Test(expected = IllegalStateException::class) fun managedOverrideForAnAssemblyTheGameLacksIsRefused() {
+        val game = tmp.newFolder("game")
+        val data = File(game, "data_sts2_windows_x86_64").apply { mkdirs() }
+        File(data, "sts2.dll").writeBytes(assembly(DirectCompose.AMD64, 0x1))
+        val kit = tmp.newFolder("kit")
+        File(kit, "GodotSharp.dll").writeBytes(assembly(0x14C, 0x1))
+        val other = File(tmp.newFolder("managed"), "Steamworks.NET.dll").apply { writeBytes(steamworks("steam_api")) }
+        DirectCompose.compose(game, kit, File(tmp.root, "out"), managed = listOf(other to "Steamworks.NET.dll"))
+    }
+
+    @Test fun steamBindingNamesTheLibraryTheAssemblyAsksFor() {
+        fun bind(name: String, vararg tail: String) = File(tmp.root, "$name-${tail.size}.dll").apply { writeBytes(steamworks(tail.firstOrNull() ?: name)) }
+        assertEquals("steam_api64", DirectCompose.steamBinding(bind("steam_api64")))
+        assertEquals("steam_api", DirectCompose.steamBinding(bind("steam_api")))
+        // sdkencryptedappticket64 and the like must not read as a Steam binding
+        assertNull(DirectCompose.steamBinding(File(tmp.root, "none.dll").apply { writeBytes(assembly(DirectCompose.AMD64, 0x1)) }))
+        assertNull(DirectCompose.steamBinding(File(tmp.root, "missing.dll")))
+    }
+
     @Test fun findsTheGameInALibrary() {
         val library = tmp.newFolder("Steam")
         File(library, "steamapps").mkdirs()

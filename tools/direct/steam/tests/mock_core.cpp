@@ -5,13 +5,16 @@
 //   LANNER_MOCK_NO_STEAM=1   init answers k_ESteamAPIInitResult_NoSteamClient, like Valve's library without Steam
 //   LANNER_MOCK_TRACE=FILE   after each call: "<previous call hash> <last call hash>"
 //   LANNER_MOCK_EVENTS=FILE  appended: init / shutdown
-//   LANNER_MOCK_CONTROL=FILE read and removed at each callback frame: "post ID SEED SIZE", "sleep MS", "crash"
+//   LANNER_MOCK_CONTROL=FILE read and removed at each callback frame: "post ID SEED SIZE", "postbytes ID HEX",
+//                            "sleep MS", "crash"
 #define STEAM_API_EXPORTS
 #include "steam/steam_api.h"
 #include "steam/steam_gameserver.h"
 #include "steam/steam_api_flat.h"
 
+#include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -133,9 +136,16 @@ static void control()
     FILE *f = fopen(path, "r");
     if (!f)
         return;
-    char line[256];
+    std::string line;
     std::vector<std::string> lines;
-    while (fgets(line, sizeof line, f))
+    for (int c; (c = fgetc(f)) != EOF;) {  // lines of any length ("postbytes" carries a whole struct as hex)
+        line += static_cast<char>(c);
+        if (c == '\n') {
+            lines.push_back(line);
+            line.clear();
+        }
+    }
+    if (!line.empty())
         lines.push_back(line);
     fclose(f);
     unlink(path);
@@ -150,6 +160,20 @@ static void control()
             H h("post");
             h.in(&seed, sizeof seed);
             h.fill(m.data.data(), size);
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_queue.push_back(std::move(m));
+        } else if (l.compare(0, 10, "postbytes ") == 0) {
+            // exact bytes, as Valve's library lays the callback out (the managed packing tests build them)
+            Msg m;
+            m.id = atoi(l.c_str() + 10);
+            const char *hex = strchr(l.c_str() + 10, ' ');
+            for (; hex && hex[1] && hex[2] && isxdigit(static_cast<unsigned char>(hex[1])) &&
+                   isxdigit(static_cast<unsigned char>(hex[2]));
+                 hex += 2) {
+                unsigned v;
+                sscanf(hex + 1, "%2x", &v);
+                m.data.push_back(static_cast<uint8_t>(v));
+            }
             std::lock_guard<std::mutex> lk(g_mu);
             g_queue.push_back(std::move(m));
         } else if (sscanf(l.c_str(), "sleep %u", &ms) == 1) {

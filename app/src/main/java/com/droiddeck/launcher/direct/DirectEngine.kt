@@ -29,7 +29,9 @@ import java.io.File
  *
  * `<files>` is `Context.getFilesDir()`. Direct's own files live in `<files>/direct/`: `kit/` (runtime and framework,
  * unpacked from the APK), `launch/<appid>/dotnet/` (what the runtime loads, rebuilt when an input changes),
- * `aot/<appid>/` (ahead-of-time images, squad D2), `native/<appid>/` (libsteam_api64.so shim, squad D3), `logs/`.
+ * `aot/<appid>/` (ahead-of-time images, squad D2), `native/<appid>/` (the Steam shim, squad D3, as libsteam_api.so with the
+ * Linux Steamworks.NET below, or libsteam_api64.so for the depot's own Windows one), `managed/<appid>/` (assemblies that replace the
+ * game's own of that name: D3's Linux Steamworks.NET.dll), `logs/`.
  */
 object DirectEngine {
     const val ACTIVITY = "com.droiddeck.launcher.direct.DirectEngineActivity"
@@ -40,7 +42,14 @@ object DirectEngine {
     const val EXTRA_ENV = "direct_env"
     const val STS2 = "2868840"
     const val GUEST_HOME = "root"
-    const val STEAM_SHIM = "libsteam_api64.so"
+    /**
+     * The shim's file name follows the Steamworks.NET.dll the launch folder ends up with: `libsteam_api.so` for the Linux
+     * build (callback structs packed to 4 bytes, the same as Valve's Linux library and the shim; `managed/<appid>/` carries it),
+     * `libsteam_api64.so` for the Windows depot's own copy (packed to 8: callbacks with 64-bit members are misread, so that
+     * pairing is only for a first look at the Steam dialog; docs/direct/steam-2.md).
+     */
+    val STEAM_SHIMS = listOf("libsteam_api.so", "libsteam_api64.so")
+    const val STEAM_SHIM = "libsteam_api.so"
 
     class Game(val appId: String, val installDir: File, val pack: File, val assembly: String, val data: File)
 
@@ -51,6 +60,7 @@ object DirectEngine {
         val dotnet = File(work, "launch/$appId/dotnet")
         val aot = File(work, "aot/$appId")
         val native = File(work, "native/$appId")
+        val managed = File(work, "managed/$appId")
         val logs = File(work, "logs")
         val cache = File(work, "cache/$appId")
         val guestHome = File(rootfs, GUEST_HOME)
@@ -98,7 +108,7 @@ object DirectEngine {
         val all = libraries ?: (listOf(paths.primaryLibrary) + runCatching { SteamLibraries.list(context).map { it.host } }.getOrDefault(emptyList()))
         val game = all.firstNotNullOfOrNull { findGame(it, appId) }
             ?: return Plan.Unavailable("app $appId is not installed in ${all.joinToString { it.path }}")
-        val shim = File(paths.native, STEAM_SHIM).takeIf { it.isFile }
+        val shim = STEAM_SHIMS.map { File(paths.native, it) }.firstOrNull { it.isFile }
         return Plan.Ready(game, paths, user, shim)
     }
 

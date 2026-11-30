@@ -12,9 +12,9 @@ name: Direct Steam shim and proxy
 on:
   push:
     branches: ['direct/**']
-    paths: ['tools/direct/steam/**', 'tools/native-engine/steam-bridge/**', '.github/workflows/direct-steam.yml']
+    paths: ['tools/direct/steam/**', 'tools/direct/engine/compose.py', 'tools/native-engine/steam-bridge/**', '.github/workflows/direct-steam.yml']
   pull_request:
-    paths: ['tools/direct/steam/**', '.github/workflows/direct-steam.yml']
+    paths: ['tools/direct/steam/**', 'tools/direct/engine/compose.py', '.github/workflows/direct-steam.yml']
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,15 @@ jobs:
         run: |
           sh tools/direct/steam/tests/run.sh out host | tee out/host/test-output.txt
           { echo '```'; tail -20 out/host/test-output.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Packing - the Windows Steamworks.NET misreads callbacks, the composed Linux one does not (docs/direct/steam-2.md)
+        run: |
+          set -o pipefail
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+          sh tools/direct/steam/tests/packing.sh out "$RUNNER_TEMP/swnet" | tee out/host/packing-output.txt
+          { echo '```'; grep -E '^(ok|FAIL|packing)|deliver:|layout:' out/host/packing-output.txt | grep -v '^before:   '; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Valve's real library behind the proxy, no Steam client
         run: |
           set -eu
@@ -86,6 +95,11 @@ jobs:
             out/gen/coverage.json
             out/host/test-report.json
             out/host/test-output.txt
+            out/host/packing-output.txt
+            out/layout.json
+            out/managed/asmdump/
+            out/swnet/linux-x64/Steamworks.NET.dll
+            out/swnet/LICENSE.txt
             out/host/libsteam_api.so
             out/host/lanner-steam-proxy
             out/host/steam-init-probe
