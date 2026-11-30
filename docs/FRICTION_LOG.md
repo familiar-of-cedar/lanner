@@ -23,3 +23,15 @@ Things that cost time or fought the tools while working. Newest last.
   (found by hash and put back from `/root/lab4-settings-backup/`). Fixed: restore after teardown.
 - Host `sleep N` is blocked and chained shorter sleeps are blocked too; waiting for a background run takes an
   until-loop with `adb shell sleep 5`, and the completion notice of the loop is the signal.
+
+## Lab 5 (Direct engine first boot)
+
+- The Direct APK is a release build: `run-as chat.comb.lanner` is refused ("package not debuggable"), so the issue's
+  `run-as ... cat files/direct/...` commands do not work. Reading `files/direct/**` works through
+  `droiddeckctl native -- /bin/sh -c '...'` (Debugging tools on, which needs a real-screen tap) because the rootfs shell has the
+  app's uid and sees `/data/user/0/<pkg>/files`.
+- Issue #21's `adb logcat -d -s DirectLaunch DirectEngine ... mono monodroid` hides the actual failure: Mono's fatal
+  exception is logged under tags `mono` and `mono-rt` and `DOTNET`, and the exit under `libc` (`F libc: FORTIFY ...`).
+  Capture without a tag filter (`-b all -v epoch`) and grep afterwards.
+- The `:direct` process runs `App.onCreate`, which logs a `RootSpawner: Address already in use` stack trace (the main
+  process owns the socket). Harmless but looks like a failure in the log.
