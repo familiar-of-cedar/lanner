@@ -327,3 +327,21 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - **Merging four squads' tests files is a text problem, not a logic problem, when the squads append.** test_main.cpp conflicted only because both added a block after the same function; the one trap was the shared tail (`reset_proxy_env(); }`) that git had placed after the second block. Reading the three marker lines and the shared tail took longer than the merge.
 - **The pacing squad's APK run (46462793029) failed on `toomanyrequests` from `public.ecr.aws`** (Debian image for the component preloads, five attempts), not on code; their doc's section 11 was a placeholder and section 8 pointed at a table that did not exist. Both written in `pacing-1.md` now. Docker Hub and ECR rate limits are the commonest reason an otherwise green branch has no APK: re-run `--failed` after a few minutes.
 - **A stall watchdog that cannot tell a pause from a hang will produce false dumps.** The activity was never logged on pause/resume; `onPause`/`onResume` now log a line so `stall.txt` can be read against it. A watchdog fed from the engine's frame counter alone cannot know; the cheap fix is to log the lifecycle next to it, the better one (not done) is a pause hook in the engine patch.
+
+## 2026-11-30, phrog-parasite squad (fix/phrog-parasite)
+
+- **The game binary is its own Godot with the Spine extension, so the reference runtime needs no Steam**: a copy of `SlayTheSpire2` in a scratch
+  directory with a project of my own (`--path`), `LD_LIBRARY_PATH` at the game folder and `load_resource_pack(<pck>)` gives the real spine-godot
+  classes and the game's `.tres`. Run next to its own `.pck` instead and it boots the game (and the Steam init) whatever `--path` says; I did that
+  once by mistake, it logged "Steam is running" and hung until I killed that pid. Keep the binary copy elsewhere.
+- **Release-build GDScript errors are silent**: a wrong method name (`get_skeleton` on a data resource) ended the script with no message, an empty
+  output file and exit 0. Probing `get_method_list()` first saved the guess work.
+- **`direct_texpack.read_directory` offsets are relative to the file base** (112 here): my extracted files were shifted by 112 bytes until I added it.
+- **The devloop build needs `scons` from `output/spine/venv/bin`** and stays silent when it is missing (the script greps scons output and `|| true`s it,
+  then fails at `test -x`); a first run died unnoticed because a `( ... &)` subshell is killed when the tool call returns.
+- **The stand-in's "pose starts from setup" was half done**: bones, colours and constraints were reset, slot attachments, deform and draw order were
+  not; nobody noticed because the bench fights use skeletons whose animations all key what they touch. A comparison against the game's own runtime over
+  every ordered animation pair (one script each side, one diff) found 2858 differences in 102 skeletons in minutes; it should be the standard check
+  for any change to `AnimationState`.
+- **The first guess (an unposed bone or a constraint target at the origin) was close but not the mechanism**: the bones were at setup, true, but the
+  cause was a leaked attachment, not the bones. Reading the animation list of the skeleton (an attachment key with no matching hide key) found it.
