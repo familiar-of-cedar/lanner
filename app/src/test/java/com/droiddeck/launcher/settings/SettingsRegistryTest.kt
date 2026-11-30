@@ -39,12 +39,12 @@ class SettingsRegistryTest {
     }
 
     @Test
-    fun onlyTheKillSwitchAndItsPairingArePhoneOnly() {
+    fun onlyTheKillSwitchItsPairingAndTheTwoWideningSwitchesArePhoneOnly() {
         val phoneOnly = all.filter { !it.remote }.map { it.id }.toSet()
-        assertEquals(setOf(SettingsRegistry.REMOTE_CONTROL, SettingsRegistry.REMOTE_PAIRING), phoneOnly)
+        assertEquals(setOf(SettingsRegistry.REMOTE_CONTROL, SettingsRegistry.REMOTE_PAIRING,
+            SettingsRegistry.DEBUGGING_TOOLS, SettingsRegistry.KADB_INSTALL), phoneOnly)
         assertEquals(SettingsRegistry.PHONE_ONLY_IDS, phoneOnly)
         all.filter { !it.remote }.forEach { assertTrue(it.phoneOnly!!.isNotBlank()) }
-        assertTrue(SettingsRegistry.find(SettingsRegistry.DEBUGGING_TOOLS)!!.remote)
     }
 
     @Test
