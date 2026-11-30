@@ -44,3 +44,26 @@ Things that cost time or fought the tools while working. Newest last.
 - `dumpsys SurfaceFlinger --list` prints layer states, not names; the layer to give `--latency` is
   `e0c9db SurfaceView[...DirectEngineActivity](BLAST)#N` from the plain `dumpsys SurfaceFlinger` output (with the hex prefix).
 - `direct_env` entries are separated by `;` or newline, not spaces (a space-separated pair set one variable to a long value).
+
+## Lab 6 (Direct with real Steam)
+
+- Issue #19 says `droiddeckctl run /usr/bin/env -- ...` for the proxy and the probe; `run` starts a gamescope program session.
+  The working form is `droiddeckctl guest --env K=V -- <argv>` in a running Steam session.
+- `guest` refuses `--timeout` over 600 s, so a proxy that must live as long as the game cannot be the guest command itself.
+  My first Direct launch therefore ran with no proxy (the JSON error went to a file I read too late). Started detached
+  (`setsid nohup ... &` inside a short guest command) it works, but the guest agent never reaps it: the exited proxy stays a
+  zombie and Steam keeps the game "running" until the session stops. Direct needs a real wrapper that waits for the proxy.
+- Launching a game through Lanner ends the whole session when the game quits ("returning to the launcher"), so anything
+  staged with `guest` after a container game run needs a new session; `native` works without one.
+- `steam-init-probe` prints `GetAppID 255` on the phone: it fetches `SteamUtils010` in a way the bridge does not map, so
+  the 1.65 library calls the wrong slot (battery level). It cost a second probe to show the path itself is right.
+- `User is offline` in Steam's logs appears only when a game is launched through Steam, not at client start, so it cannot
+  be the offline evidence for a session that only runs the proxy. Used instead: `Start offline - 1`, `LogOff()`,
+  `[login=false][offlineMode=true]`, no `LogOnResponse`, the header icon.
+- A file copied by the rootfs shell into Lanner's external files folder keeps mode 0700 and adb cannot pull it; write it
+  with `cat > file` and `chmod 644`.
+- The on-screen pad's A did not press Quit on the game's "Fatal Error!" dialog (it did on lab 5's "Steam Error!" dialog);
+  a touch on the button did.
+- A Steam session start rewrites `remotecache.vdf` with the same bytes and a new file time, so a manifest that records
+  times differs in one line after any session; put the time back from the backup copy (`cp -a`) before the last compare.
+- `diff` is not usable in this zsh setup ("function definition file not found"); use `cmp` or python.
