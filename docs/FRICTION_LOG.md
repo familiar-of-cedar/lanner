@@ -356,4 +356,7 @@ Confusion, tool friction and places where the work fought the architecture, as t
   other until the collector has an exclusion list; three callers (share, enhanced share, the agent's log pull) go through one function, luckily.
 - zsh: `python3 - <<'EOF'` edits with `assert s.count(old)==1` were the safe way to patch files here; noclobber never bit because nothing was redirected
   onto an existing file. `cp -r . dest` from inside the source folder copies into itself when dest is inside it.
+- **Maven Central answered 429 twice in a row to the engine workflow's host job** (the Kotlin Gradle plugin, then Robolectric's Android jar): 25
+  minutes of waiting for a job that had nothing to do with the change. `gh run rerun --failed` only works once the whole run has completed, and
+  `gh run view --log` says "still in progress" until then; `gh api repos/<repo>/actions/jobs/<id>/logs` reads a finished job of a running run.
 

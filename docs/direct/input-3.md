@@ -387,3 +387,19 @@ the `DirectInputFeel` lines; those are the failures of section 4.5.
 - A share button for `input.csv` in the app (the file is reachable by the file manager and adb).
 - The per-press join in the analysis is per burst; a per-press one needs the game to log presses, which it does not.
 - A pad-layer minimum press length for the container path: decide after lab part A.
+
+## 12. Runs
+
+- Commit `6b7a99152` on `input/feel`.
+- **Direct pre-init** run 46502964624: green. Section 9 of `run_tests.sh`: the simulation, 20000 bursts under CoreCLR (the
+  numbers of section 6) and 3000 under Mono, 0 broken rules; the hook silent with the switch unset and waiting with it set,
+  under Mono and CoreCLR, the pre-init unchanged beside it; 15 Python tests (analysis tool, the desktop composer's hooks).
+- **Direct engine build** run 46502970080: green on the third attempt of its host job (the first two stopped on HTTP 429
+  from Maven Central, once resolving the Kotlin Gradle plugin and once fetching Robolectric's Android jar; `gh run rerun
+  --failed`). The Android kit carries `Lanner.Direct.InputFeel.dll` (`kit.json`: `input_feel`), the host compiles against
+  the aar with the Direct sources, `com.droiddeck.launcher.direct.*` and `ExperimentsTest` pass, the desktop job composes a
+  folder that holds the assembly and names only the pre-init in `STARTUP_HOOKS`.
+- Local (JDK 17, `~/Android/Sdk`, the engine aar and kit): `:app:testDebugUnitTest` for `direct.*`, `ExperimentsTest`,
+  `InputEventLogTest`, `SessionLogShareZipTest`, `PadBridge*`: 156 tests, 0 failures. `tools/direct/mono-init/run_tests.sh`:
+  0 failures. The engine probe of section 7: PASS.
+
