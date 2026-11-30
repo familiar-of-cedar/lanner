@@ -85,7 +85,31 @@ jobs:
           name: direct-engine-android-arm64
           path: ${{ runner.temp }}/artifact/
           retention-days: 30
-      - name: The host compiles against this aar, and its unit tests pass
+
+  host:
+    # A job of its own so a host failure does not throw away the engine job's SCons cache, and can be re-run alone.
+    name: The host compiles against the aar, and its unit tests pass
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: NDK
+        run: |
+          set -euo pipefail
+          ( set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null )
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+      - uses: actions/download-artifact@v4
+        with:
+          name: direct-engine-android-arm64
+          path: ${{ runner.temp }}/artifact
+      - name: Compile and test
         env:
           GITHUB_ACTIONS: 'false'  # app/build.gradle wants the add-on packs in a CI build; this job only compiles
         run: |
@@ -94,11 +118,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/kit" && tar -xf "$RUNNER_TEMP/artifact/kit.tar" -C "$RUNNER_TEMP/kit"
           ./gradlew --no-daemon --console=plain :app:compileDebugKotlin :app:processDebugMainManifest \
             -PdirectEngineAar="$RUNNER_TEMP/artifact/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/kit" \
-            -PndkVersion="$NDK_VERSION" 2>&1 | tail -15
+            -PndkVersion="$NDK_VERSION" > "$RUNNER_TEMP/host-compile.log" 2>&1 \
+            || { grep -v '^w: ' "$RUNNER_TEMP/host-compile.log" | tail -80; exit 1; }
+          tail -5 "$RUNNER_TEMP/host-compile.log"
           M=$(find app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*' | head -1)
           grep -q 'com.droiddeck.launcher.direct.DirectEngineActivity' "$M"
           ./gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests 'com.droiddeck.launcher.direct.*' \
-            --tests 'com.droiddeck.launcher.session.ExperimentsTest' 2>&1 | tail -15
+            --tests 'com.droiddeck.launcher.session.ExperimentsTest' > "$RUNNER_TEMP/host-test.log" 2>&1 \
+            || { grep -v '^w: ' "$RUNNER_TEMP/host-test.log" | tail -80; exit 1; }
+          tail -5 "$RUNNER_TEMP/host-test.log"
+
 
   desktop:
     name: Same source and patches on desktop; a C# game runs from the Direct folder
