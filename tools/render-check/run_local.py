@@ -9,7 +9,7 @@ Stages (each prints one line; everything lands under $RC_WORK/runs/<stamp>/ and 
   3 dump      every animation, setup pose, multi-track overlay and ordered pair of animations (A to its end, then B), dumped
               from the reference runtime (the game's libspine_godot) and from our engine; numbers compared: attachments,
               draw order, bone world transforms, per-slot and skeleton bounds, get_global_bone_transform
-  4 render    frames at 0, 50 and 99 percent of each animation plus every transition the dump flagged, both engines on
+  4 render    frames at 0, 50, 99 and 130 percent (the loop wrapping) of each animation plus every transition the dump flagged, both engines on
               lavapipe, pixel comparison (stray / missing / differs)
   5 nonspine  generated polygon / line / sprite / group scenes, unpatched stock engine against each of our canvas patches
   6 synthetic one tiny skeleton per feature, against the committed goldens (what CI runs)
@@ -123,7 +123,7 @@ def main():
                 "--known", os.path.join(BASE, "render.names.json")], stdout=subprocess.DEVNULL)
         s = json.load(open(os.path.join(run, "render-summary.json")))
         if a.update_baseline:
-            json.dump(sorted(m["name"] for m in s["worst"] if m["verdict"] != "same") if False else sorted(x["name"] for x in json.load(open(os.path.join(run, "render-summary.json")))["worst"] if x["verdict"] != "same"), open(os.path.join(BASE, "render.names.json"), "w"))
+            json.dump(sorted(s["all_bad"]), open(os.path.join(BASE, "render.names.json"), "w"))
         return {"status": "ok" if r.returncode == 0 or a.update_baseline else "new",
                 "line": "%d renders: differs %d, stray %d, missing %d (%d new)" % (s["compared"], s["differs"], s["stray"], s["missing"], s["new_failures"])}
 

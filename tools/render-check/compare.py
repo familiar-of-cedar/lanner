@@ -206,6 +206,7 @@ def main():
                "groups": len(glist), "new_groups": sum(1 for g in glist if g["new"]),
                "by_kind": dict(by_kind), "skeletons_with_findings": len(by_skel), "tolerance_px_at_600": a.px,
                "groups_by_kind": dict(collections.Counter(g["kind"] for g in glist)),
+               "flagged_transitions": sorted({(x["key"], x["where"]) for x in findings if x["kind"] in ("ATT", "ORDER") and " -> " in str(x.get("where", ""))}),
                "worst": [{k: v for k, v in g.items() if k not in ("sb",)} for g in glist[:a.top]]}
     if a.summary:
         json.dump(summary, open(a.summary, "w"), indent=1, default=list)

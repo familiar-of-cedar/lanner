@@ -16,7 +16,7 @@ ap.add_argument("dir"); ap.add_argument("--out"); ap.add_argument("--worst", typ
 ap.add_argument("--known", help="json list of render names to treat as known differences (do not fail on them)")
 a = ap.parse_args()
 names = sorted(f[:-4] for f in os.listdir(os.path.join(a.dir, "ref")) if f.endswith(".png") and os.path.exists(os.path.join(a.dir, "own", f)))
-known = set(json.load(open(a.known))) if a.known else set()
+known = set(json.load(open(a.known))) if a.known and os.path.exists(a.known) else set()
 floor = {"mad": 0.0, "bad_frac": 0.0, "stray_px": 0, "missing_px": 0}
 if os.path.isdir(os.path.join(a.dir, "ref2")):
     for n in names:
@@ -43,7 +43,7 @@ bad = [m for m in res if m["verdict"] != "same" and m["name"] not in known]
 summary = {"compared": len(res), "noise_floor": floor, "differs": sum(1 for m in res if m["verdict"] == "differs"),
            "stray": sum(1 for m in res if m["verdict"] == "stray"), "missing": sum(1 for m in res if m["verdict"] == "missing"),
            "errors": sum(1 for m in res if m["verdict"] == "error"), "new_failures": len(bad),
-           "worst": res[:a.worst]}
+           "all_bad": [m["name"] for m in res if m["verdict"] != "same"], "worst": res[:a.worst]}
 if a.out:
     json.dump(summary, open(a.out, "w"), indent=1)
 print("compared %d renders; noise floor %s; differs %d, stray %d, missing %d, errors %d" % (len(res), floor, summary["differs"], summary["stray"], summary["missing"], summary["errors"]))

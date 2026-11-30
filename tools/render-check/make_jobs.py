@@ -11,7 +11,7 @@ import json, sys, argparse, collections, os, re
 
 ap = argparse.ArgumentParser()
 ap.add_argument("dir"); ap.add_argument("--keys"); ap.add_argument("--summary"); ap.add_argument("--out", required=True)
-ap.add_argument("--fracs", default="0,0.5,0.99"); ap.add_argument("--no-pairs", action="store_true")
+ap.add_argument("--fracs", default="0,0.5,0.99,1.3"); ap.add_argument("--no-pairs", action="store_true")
 a = ap.parse_args()
 safe = lambda n: re.sub(r"[^A-Za-z0-9_.-]", "_", n)
 want = set(a.keys.split(",")) if a.keys else None
@@ -38,9 +38,8 @@ for l in open(os.path.join(a.dir, "ref.jsonl")):
         views[k] = [x0, y0, x1 - x0, y1 - y0]
 flagged = collections.defaultdict(set)
 if a.summary:
-    for g in json.load(open(a.summary))["worst"]:
-        if g["kind"] in ("ATT", "ORDER") and " -> " in str(g.get("where", "")):
-            flagged[g["key"]].add(g["where"])
+    for key, where in json.load(open(a.summary)).get("flagged_transitions", []):
+        flagged[key].add(where)
 out = []
 for k, v in views.items():
     if want and k not in want:
@@ -57,7 +56,12 @@ for k, v in views.items():
     for name, dur in anims.get(k, []):
         for frac in [float(x) for x in a.fracs.split(",")]:
             out.append((k, name, "-", round(dur * frac, 3), safe("%s__%s__%s" % (k, name, int(frac * 100))), view)); n += 1
+    # One transition per flagged (skeleton, A) is enough to see it: cap the count so a sweep over everything stays short.
+    seen_a = set()
     for wh in ([] if a.no_pairs else sorted(flagged.get(k, []))):
+        if wh.split(" -> ")[0] in seen_a:
+            continue
+        seen_a.add(wh.split(" -> ")[0])
         A, B = wh.split(" -> ")
         out.append((k, A, B, 0.1, safe("%s__%s_to_%s" % (k, A, B)), view))
 open(a.out, "w").write("".join("\t".join(str(c) for c in (k, A, B, t, name, *view)) + "\n" for k, A, B, t, name, view in out))
