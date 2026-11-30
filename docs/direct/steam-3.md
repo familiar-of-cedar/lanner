@@ -216,6 +216,10 @@ and Steam is not asked a question about its own state in place of the real answe
 `IsSteamInBigPictureMode` or `IsSteamRunningOnSteamDeck`, is still asked and still answered by Steam). `GameOverlayActivated_t`
 cannot arrive (there is no overlay to toggle), so no callback is filtered.
 
+**Corrected after lab 7 (docs/direct/input-2.md):** that last sentence was wrong. Lab 7's census is only explained by Steam having
+sent `GameOverlayActivated_t` with active set (about the proxy process), which made the game ignore every controller. The shim now
+does not hand that one callback to the game (`LANNER_STEAM_OVERLAY_NOTICES=drop`, the default; `pass` delivers it) and logs each one.
+
 The explicit list (17; `annotations.LOCAL_ANSWERS` plus two crash-handler hooks; the suite holds its own copy of the list and fails on any difference):
 
 | function | answer | why |

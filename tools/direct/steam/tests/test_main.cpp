@@ -1001,6 +1001,139 @@ static void test_local_answers()
     reset_proxy_env();
 }
 
+// ---- the pad with Steam present (docs/direct/input-2.md) -----------------------------------------------------
+
+static std::string hex_of(const void *p, size_t n)
+{
+    std::string out;
+    char b[3];
+    for (size_t i = 0; i < n; i++) {
+        snprintf(b, sizeof b, "%02x", static_cast<const unsigned char *>(p)[i]);
+        out += b;
+    }
+    return out;
+}
+
+// Steam tells the game "your overlay is open" (GameOverlayActivated_t, active 1) about the proxy process. The game
+// then stops reading every controller and hotkey. By default the shim does not hand that callback on; with
+// LANNER_STEAM_OVERLAY_NOTICES=pass it arrives byte for byte. Nothing else is filtered.
+static void test_overlay_notices()
+{
+    // The explicit list (annotations.DROPPED_CALLBACKS): one callback.
+    check(GameOverlayActivated_t::k_iCallback == 331, "overlay notices: GameOverlayActivated_t is callback 331");
+    g_proxy_env = {{"LANNER_STEAM_CENSUS", "1"}};
+    g_proxy_log_name = "overlay-proxy.log";
+    unlink((g_dir + "/overlay-proxy.log").c_str());
+    pid_t p = start_proxy(g_sock, false, false);
+    test_init(true);
+    auto set = reinterpret_cast<void (*)(int, int)>(dlsym(g_shim, "lanner_steam_set_switches"));
+    auto reg = shim<void (*)(CCallbackBase *, int)>("SteamAPI_RegisterCallback");
+    auto unreg = shim<void (*)(CCallbackBase *)>("SteamAPI_UnregisterCallback");
+    auto run = shim<void (*)()>("SteamAPI_RunCallbacks");
+    HSteamPipe pipe = shim<HSteamPipe (*)()>("SteamAPI_GetHSteamPipe")();
+    shim<void (*)()>("SteamAPI_ManualDispatch_Init")();
+    drain(g_shim, pipe);
+
+    GameOverlayActivated_t on, off;
+    memset(&on, 0, sizeof on);
+    on.m_bActive = 1;
+    on.m_nAppID = 2868840;
+    on.m_dwOverlayPID = 4242;
+    off = on;
+    off.m_bActive = 0;
+    const std::string post_on = "postbytes 331 " + hex_of(&on, sizeof on) + "\n",
+                      post_off = "postbytes 331 " + hex_of(&off, sizeof off) + "\n";
+
+    // default: dropped, on both delivery paths; its neighbours arrive untouched and in order
+    set(0, 0);
+    write_control("post 1234 42 64\n" + post_on + "post 5678 7 16\n" + post_off + post_on);
+    std::vector<Got> got = drain(g_shim, pipe);
+    bool manual_drop = got.size() == 2 && got[0].id == 1234 && got[0].data == posted(42, 64) && got[1].id == 5678 &&
+                       got[1].data == posted(7, 16);
+    Listener overlay(sizeof(GameOverlayActivated_t)), other(48);
+    reg(&overlay, GameOverlayActivated_t::k_iCallback);
+    reg(&other, 4321);
+    write_control(post_on + "post 4321 5 48\n");
+    run();
+    bool registered_drop = overlay.plain == 0 && other.plain == 1 && other.data == posted(5, 48);
+    check(manual_drop && registered_drop,
+          "overlay notices: by default GameOverlayActivated_t never reaches the game (manual dispatch and registered "
+          "listeners); the callbacks around it arrive in order with their exact bytes",
+          "manual " + std::to_string(got.size()) + " callbacks, overlay listener ran " + std::to_string(overlay.plain));
+
+    // pass: delivered as Steam sent it
+    set(0, 1);
+    write_control(post_on + "post 1234 42 64\n" + post_off);
+    got = drain(g_shim, pipe);
+    bool manual_pass = got.size() == 3 && got[0].id == 331 && got[0].data.size() == sizeof on &&
+                       memcmp(got[0].data.data(), &on, sizeof on) == 0 && got[1].id == 1234 && got[2].id == 331 &&
+                       memcmp(got[2].data.data(), &off, sizeof off) == 0;
+    write_control(post_on);
+    run();
+    bool registered_pass = overlay.plain == 1 && overlay.data.size() == sizeof on && memcmp(overlay.data.data(), &on, sizeof on) == 0;
+    check(manual_pass && registered_pass,
+          "overlay notices: with LANNER_STEAM_OVERLAY_NOTICES=pass the callback arrives byte for byte on both paths",
+          "manual " + std::to_string(got.size()) + ", listener ran " + std::to_string(overlay.plain));
+    unreg(&overlay);
+    unreg(&other);
+    set(0, 0);
+    stop_proxy(p);
+    // the proxy's census names what Steam posted, whatever the shim did with it: 4 + 3 overlay notices, first one active
+    std::string log = read_file(g_dir + "/overlay-proxy.log");
+    check(log.find("census: first callback 331 (GameOverlayActivated_t, active 1)") != std::string::npos &&
+              log.find("census: 7 of callback 331") != std::string::npos,
+          "overlay notices: the proxy's census records every GameOverlayActivated_t Steam posted (7, the first active)");
+    reset_proxy_env();
+}
+
+// LANNER_STEAM_INPUT: steam (default) forwards every ISteamInput call; none answers GetConnectedControllers with 0 in
+// the game process and forwards the rest.
+static void test_input_switch()
+{
+    g_proxy_env = {{"LANNER_STEAM_CENSUS", "1"}};
+    g_proxy_log_name = "input-proxy.log";
+    unlink((g_dir + "/input-proxy.log").c_str());
+    pid_t p = start_proxy(g_sock, false, false);
+    void *self = test_init(true);
+    auto set = reinterpret_cast<void (*)(int, int)>(dlsym(g_shim, "lanner_steam_set_switches"));
+    typedef int (*connected_fn)(void *, InputHandle_t *);
+    auto connected = shim<connected_fn>("SteamAPI_ISteamInput_GetConnectedControllers");
+    auto connected_direct = mockfn<connected_fn>("SteamAPI_ISteamInput_GetConnectedControllers");
+    auto set_handle = shim<InputActionSetHandle_t (*)(void *, const char *)>("SteamAPI_ISteamInput_GetActionSetHandle");
+    auto run_frame = shim<void (*)(void *, bool)>("SteamAPI_ISteamInput_RunFrame");
+
+    InputHandle_t a[STEAM_INPUT_MAX_COUNT], b[STEAM_INPUT_MAX_COUNT];
+    set(0, 0);
+    memset(a, 0, sizeof a);
+    memset(b, 0, sizeof b);
+    int ns = connected(self, a), nm = connected_direct(self, b);
+    bool forwarded = ns == nm && memcmp(a, b, sizeof a) == 0;
+
+    set(1, 0);
+    memset(a, 0x5a, sizeof a);
+    memset(b, 0x5a, sizeof b);
+    int none = 0;
+    for (int i = 0; i < 50; i++)
+        none |= connected(self, a);
+    bool untouched = memcmp(a, b, sizeof a) == 0;
+    set_handle(self, "Controls");  // the rest of Steam Input is still Steam's
+    run_frame(self, false);
+    set(0, 0);
+    int back = connected(self, a);
+    stop_proxy(p);
+    std::string log = read_file(g_dir + "/input-proxy.log");
+    long n_connected = census(log, "SteamAPI_ISteamInput_GetConnectedControllers"),
+         n_handle = census(log, "SteamAPI_ISteamInput_GetActionSetHandle"), n_frame = census(log, "SteamAPI_ISteamInput_RunFrame");
+    check(forwarded && back == nm && n_connected == 2,
+          "steam input: by default GetConnectedControllers is Steam's answer (count and handles equal a direct call)",
+          "shim " + std::to_string(ns) + ", direct " + std::to_string(nm) + ", round trips " + std::to_string(n_connected) + " (want 2)");
+    check(none == 0 && untouched && n_handle == 1 && n_frame == 1,
+          "steam input: with LANNER_STEAM_INPUT=none GetConnectedControllers answers 0 in the game process (50 calls, no "
+          "round trip, the caller's array untouched); GetActionSetHandle and RunFrame still go to Steam",
+          "answer " + std::to_string(none) + ", GetActionSetHandle " + std::to_string(n_handle) + ", RunFrame " + std::to_string(n_frame));
+    reset_proxy_env();
+}
+
 // ---- item 4: path translation ------------------------------------------------------------------------
 
 static void test_path_map_logic()
@@ -1647,6 +1780,8 @@ int main(int argc, char **argv)
         test_cache();
         test_cache_counts();
         test_local_answers();
+        test_overlay_notices();
+        test_input_switch();
         test_path_map_logic();
         test_path_translation();
     }

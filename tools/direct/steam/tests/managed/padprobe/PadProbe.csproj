@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lanner Direct, pad with Steam present: a TEST-ONLY startup hook of our own (GPLv3; no game code; never packaged).
+       Inside a running Direct desktop engine it lets the game's own controller code run against the Steam shim and the
+       TEST DOUBLE of Valve's library, and sends a synthetic pad press through the engine. Used only by
+       tools/direct/steam/tests/pad_engine.sh on the owner's machine, against the owner's installed copy.
+       Build: dotnet build -p:GodotSharpDll=<kit>/GodotSharp.dll (the kit's own GodotSharp, the one the engine loads). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>PadProbe</AssemblyName>
+    <RootNamespace>Lanner.Direct.PadProbe</RootNamespace>
+    <Nullable>disable</Nullable>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GodotSharp">
+      <HintPath>$(GodotSharpDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

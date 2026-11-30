@@ -34,6 +34,11 @@ void unsupported(uint32_t method);
 // Answered in the game process, never sent to Steam (annotations.LOCAL_ANSWERS): logs the first call of each.
 void local_answer(uint32_t method);
 
+// Answered in the game process only while a switch is on (annotations.SWITCHED_LOCAL; docs/direct/input-2.md).
+// true: the caller returns its local answer; the first such answer of each function is logged with the reason.
+enum Switch { kSwitchInputNone = 0, kSwitches = 1 };
+bool switched_local(int sw, uint32_t method, const char *why);
+
 // Per-call-site caches (annotations.CACHED); see docs/direct/steam-3.md for why each is correct.
 enum CacheSlot { kCacheIsSteamRunning = 0, kCacheHSteamPipe = 1, kCacheSlots = 2 };
 struct CacheTicket {

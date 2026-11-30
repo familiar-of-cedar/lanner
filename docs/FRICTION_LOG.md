@@ -220,3 +220,38 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - **Docs-only pushes do not retrigger the engine build** (path filter), which is what lets the run ids go into the docs afterwards; the "head" of the
   engine run is the last code commit, not the docs commit on top.
 - **TemporaryFolder.newFolder twice with the same name fails**: a `plan()` helper called three times in one test. One `val` per test.
+
+## Pad with Steam present (direct/pad-steam, test/lab-8-prep; issue #14)
+
+- **The brief's cause was an inference and the census contradicted it in three lines**: no `RunFrame`, no action-data call, and two
+  `GetConnectedControllers` where the code asks once a second. Counting what a per-frame loop *should* have produced was worth more
+  than reading what was called. The squad before me had the same census and the same decompiled code and still wrote "the game reads
+  Steam Input"; the lab note's "INFERRED" was honest, the brief turned it into the premise.
+- **input-1 said "with no controller connected the game hands over to Godot's joypad by itself" and was right, and it still did not
+  work**, because a gate one level up (`IsGameFocusedWindow`) was closed. input-1 even lists the gate (design rule 7: "the proxy must
+  report the overlay closed") and steam-3 answered it with "`GameOverlayActivated_t` cannot arrive". Two correct documents, one wrong
+  sentence between them, and no test that delivered that callback.
+- **The decompiled game source already existed** (`output/direct/mono-init/src`, from the mono-init squad); the brief pointed at
+  `asmdump` and "a locally installed decompiler". Ten minutes went into looking for tools before looking for output.
+- **Mono asserts when a startup hook's assembly-load handler needs an engine type**: my first probe had Godot types in the hook class;
+  the runtime died in `mono_assembly_invoke_load_hook_internal` (`is_ok (hook_error)`, a TypeLoadException) before the game loaded.
+  The hook class must name only BCL types and reach the engine by reflection (the mono-init probe did, without saying why).
+- **`NativeLibrary.SetDllImportResolver` can be set once per assembly**, so the game's own `SteamInitializer.Initialize` cannot be
+  called a second time after its failed first try; the probe calls `InitializeInternal` and starts the callback loop itself.
+- **`bwrap` does not pass a signal on and `timeout` makes its own process group**: `kill -KILL $pid` on the sandbox left three headless
+  engines running until their 90 s timeout, and the proxy never saw the disconnect, so its census was missing. `setsid` + `kill -- -$pid`
+  + `timeout --foreground`. My first cleanup trap did `kill -KILL 0` when the pid variable was empty and killed its own pipeline.
+- **The test double answers every call with hash-derived noise**, fine for round trips, useless for running a real caller: the game
+  got a random number of controllers and random button states. Added `LANNER_MOCK_ANSWERS=Function=number` rather than a second double.
+- **A sibling squad's engine was running on the box** (`engine-mem/work`): `pgrep godot` lists it too. Kill by checking
+  `/proc/<pid>/cmdline` for your own folder, never by name.
+- **Host Kotlin does compile locally**, including `src/direct`, once the box has the SDK: `ANDROID_HOME=~/Android/Sdk
+  JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 GITHUB_ACTIONS=false ./gradlew :app:compileDebugKotlin -PndkVersion=28.1.13356709
+  -PdirectEngineAar=<output>/direct/engine/out/aar/godot-lib.template_release.aar -PdirectKitDir=<output>/direct/engine/out/kit-android-arm64-mono
+  -PdirectSteamworksNetDir=<fetch-steamworks-net.sh folder>` after `git submodule update --init external/MaliBridge`. The earlier
+  entries say it cannot be done; without `-PndkVersion` the error is the unrelated "compileSdkVersion is not specified".
+- **`input_same_frame.py` is not on `direct/lab7`**, although interfaces.md marks I1 "done when D4's branch is merged" and the host sets
+  the variable: `apply_patches.sh` applies it "when present" and says nothing when it is absent. A patch a host switch depends on
+  should fail the build when missing.
+- **The Direct bench cannot use `droiddeckctl latency`** and `droiddeckctl` on `test/lab-7` is older than on `direct/lab7`, so the bench
+  script calls the agent provider itself instead of growing a subcommand on two branches.

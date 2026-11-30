@@ -94,6 +94,11 @@ def shim_fn(f):
             o.append(f"    lanner::Pod<{ret}> _ret;\n    return _ret.v();\n")
         o.append("}\n\n")
         return "".join(o)
+    switched = ann.SWITCHED_LOCAL.get(f.name)
+    if switched:
+        assert ret != "void", f.name
+        o.append(f"    if (lanner::switched_local(lanner::{switched[0]}, {f.mid}, \"{switched[2]}\"))\n"
+                 f"        return {switched[1]};\n")
     slot = ann.CACHED.get(f.name)
     if slot:
         assert not f.params and f.ret_kind == "val", f.name
@@ -321,7 +326,7 @@ def mock_fn(f, callback_ids):
                 o.append(f"    mock::path_fill({n}, _n_{n});\n")
     rk = f.ret_kind
     if rk == "val":
-        o.append(f"    {ret} _ret = _h.ret<{ret}>();\n")
+        o.append(f"    {ret} _ret = _h.ret<{ret}>();\n    mock::script(\"{f.name}\", _ret);\n")
         if f.callresult and ret == "SteamAPICall_t" and f.callresult in callback_ids:
             o.append(f"    mock::complete(_ret, {f.callresult}::k_iCallback, sizeof({f.callresult}), _h);\n")
         o.append("    return _ret;\n")
@@ -498,6 +503,8 @@ def coverage(funcs, api, lib_api, entrypoints):
                         "answer": "hand-written" if f.local_ret is None else (f.local_ret or "(void)")}
                        for f in by.get("local", [])],
         "cached": dict(ann.CACHED),
+        "switched_local": {k: {"switch": v[0], "answer": v[1], "why": v[2]} for k, v in ann.SWITCHED_LOCAL.items()},
+        "dropped_callbacks": {k: {"passed_on_with": v[0], "why": v[1]} for k, v in ann.DROPPED_CALLBACKS.items()},
         "path_in": sorted(f"{a}({b})" for a, b in ann.PATH_IN),
         "path_out": sorted(f"{a}({b})" for a, b in ann.PATH_OUT),
         "path_ret": sorted(ann.PATH_RET),
@@ -562,6 +569,12 @@ def coverage_md(rep):
     o.append("\n## Answered locally (never sent to Steam)\n\n| function | answer | why |\n|---|---|---|\n")
     for u in rep["local_list"]:
         o.append(f"| `{u['name']}` | {u['answer']} | {u['why']} |\n")
+    o.append("\n## Answered locally only when a switch says so (default: sent to Steam)\n\n| function | answer | why |\n|---|---|---|\n")
+    for k, v in rep["switched_local"].items():
+        o.append(f"| `{k}` | {v['answer']} | {v['why']} |\n")
+    o.append("\n## Callbacks not handed to the game by default\n\n| callback | passed on with | why |\n|---|---|---|\n")
+    for k, v in rep["dropped_callbacks"].items():
+        o.append(f"| `{k}` | `{v['passed_on_with']}` | {v['why']} |\n")
     o.append("\n## Cached in the shim\n\n" + "".join(f"- `{k}`\n" for k in rep["cached"]))
     o.append("\n## Path translation (container <-> Android)\n\n- input, Android -> container: "
              + ", ".join(f"`{x}`" for x in rep["path_in"]) + "\n- buffer filled by Steam, container -> Android: "

@@ -19,6 +19,7 @@
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -51,6 +52,7 @@ std::string g_socket, g_lib;
 uint32_t g_resolved = 0, g_missing = 0;
 int g_wake[2] = {-1, -1};
 std::atomic<uint32_t> *g_census = nullptr;  // LANNER_STEAM_CENSUS=1: calls per method, for the lab
+std::map<int, uint32_t> g_callback_census;  // the same for callbacks Steam posted, by number; g_core_mu
 
 typedef ESteamAPIInitResult (*init_internal_fn)(const char *, SteamErrMsg *);
 typedef ESteamAPIInitResult (*init_flat_fn)(SteamErrMsg *);
@@ -160,6 +162,9 @@ int64_t now_ms()
         for (uint32_t i = 0; i < g_count; i++)
             if (uint32_t n = g_census[i].load())
                 say("census: %u %s", n, g_names[i]);
+        std::lock_guard<std::mutex> lk(g_core_mu);
+        for (const auto &kv : g_callback_census)
+            say("census: %u of callback %d", kv.second, kv.first);
     }
     say("exit %d (%s)", code, why);
     _exit(code);
@@ -270,6 +275,13 @@ void op_pump(Ctx &c)
             c.w.u32(ok ? 1 : 0);
             c.w.u32(failed ? 1 : 0);
             c.w.opt(buf.data(), ok ? done.m_cubParam : 0);
+        }
+        if (g_census && g_callback_census[m.m_iCallback]++ == 0) {
+            // GameOverlayActivated_t decides whether the game reads its controllers (docs/direct/input-2.md): say what it said
+            if (m.m_iCallback == GameOverlayActivated_t::k_iCallback && m.m_cubParam >= 1)
+                say("census: first callback %d (GameOverlayActivated_t, active %d)", m.m_iCallback, m.m_pubParam[0]);
+            else
+                say("census: first callback %d (%d bytes)", m.m_iCallback, m.m_cubParam);
         }
         g_core.free_last(pipe);
         count++;

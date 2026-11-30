@@ -104,6 +104,27 @@ LOCAL_ANSWERS = {
     "SteamAPI_ISteamUtils_DismissFloatingGamepadTextInput": ("false", "no Steam keyboard can be showing in this process"),
 }
 
+# Answered in the game process ONLY when a switch says so; by default they go to Steam like everything else
+# (docs/direct/input-2.md). function -> (shim switch, C++ value returned, reason logged at the first local answer).
+#   kSwitchInputNone: LANNER_STEAM_INPUT=none. Lanner's pad reaches the Direct game as an engine joypad, not through
+#   Steam Input. The only controller the container's Steam can list is Lanner's own virtual one, which nothing feeds
+#   while Direct runs; with it listed the game would poll that silent device ~27 times a frame through the socket and
+#   stop reading the sticks and triggers of the pad that works.
+SWITCHED_LOCAL = {
+    "SteamAPI_ISteamInput_GetConnectedControllers": (
+        "kSwitchInputNone", "0",
+        "LANNER_STEAM_INPUT=none: this process takes its pad from the engine, not from Steam Input, so it reports no Steam Input controller"),
+}
+
+# Callbacks the shim does not hand to the game by default (src/shim_core.cpp, drop_callback; the suite keeps the same
+# list). callback struct -> (environment switch that passes it on, reason).
+#   GameOverlayActivated_t: Steam says "your overlay is open" about the proxy process, which has no window; the game then
+#   ignores every controller and hotkey (lab 7). The overlay cannot exist in the game's own process (see LOCAL_ANSWERS).
+DROPPED_CALLBACKS = {
+    "GameOverlayActivated_t": ("LANNER_STEAM_OVERLAY_NOTICES=pass",
+                               "Steam's overlay state is about the proxy process in the container; this process has no Steam overlay"),
+}
+
 # Calls whose answer cannot change for a while, kept in the shim (src/shim_core.cpp, cache_*). name -> slot.
 # Why each is correct is in docs/direct/steam-3.md; the invalidation (new init, shutdown, lost proxy) is in the shim.
 CACHED = {
