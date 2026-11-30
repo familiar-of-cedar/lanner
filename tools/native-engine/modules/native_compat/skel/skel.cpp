@@ -1851,6 +1851,15 @@ void mix_value(float &value, float setup, float key, float alpha, MixBlend blend
 	}
 }
 
+inline void clamp_color(Color &c) {
+	if (c.r < 0 || c.r > 1 || c.g < 0 || c.g > 1 || c.b < 0 || c.b > 1 || c.a < 0 || c.a > 1) {
+		c.r = std::min(std::max(c.r, 0.0f), 1.0f);
+		c.g = std::min(std::max(c.g, 0.0f), 1.0f);
+		c.b = std::min(std::max(c.b, 0.0f), 1.0f);
+		c.a = std::min(std::max(c.a, 0.0f), 1.0f);
+	}
+}
+
 void mix_color(Color &c, const Color &setup, float r, float g, float b, float a, bool rgb, bool alpha_channel,
 		float alpha, MixBlend blend) {
 	if (rgb) {
@@ -2087,11 +2096,9 @@ void apply_animation(const Animation &anim, Skeleton &sk, float last_time, float
 					mix_color(s.dark, sd.dark, v[3], v[4], v[5], 1, true, false, alpha, blend);
 				}
 				// A colour the game's runtime sets or adds to is clamped to 0..1 (a bezier overshoots).
-				for (Color *c : { &s.color, &s.dark }) {
-					c->r = std::min(std::max(c->r, 0.0f), 1.0f);
-					c->g = std::min(std::max(c->g, 0.0f), 1.0f);
-					c->b = std::min(std::max(c->b, 0.0f), 1.0f);
-					c->a = std::min(std::max(c->a, 0.0f), 1.0f);
+				clamp_color(s.color);
+				if (tl.type == TimelineType::RGBA2 || tl.type == TimelineType::RGB2) {
+					clamp_color(s.dark);
 				}
 				break;
 			}
