@@ -10,6 +10,8 @@ on:
     branches: ['direct/**']
     paths:
       - 'tools/direct/engine/**'
+      - 'tools/direct/tex/**'
+      - 'tools/linuxfs/texpack/**'
       - 'tools/direct/mono-init/preinit/**'
       - 'tools/native-engine/modules/**'
       - 'tools/native-engine/patches/**'
@@ -81,6 +83,20 @@ jobs:
         run: tools/direct/engine/build.sh android-arm64
       - name: The save-time patch is in the tree the library was built from
         run: grep -q 'android_direct_mtime.py' "$DIRECT_WORK/godot/drivers/unix/file_access_unix.cpp"
+      - name: The memory, texture and diagnostics patches are in the tree and their switches in the library
+        run: |
+          set -euo pipefail
+          G=$DIRECT_WORK/godot
+          grep -q 'direct_diag.py' "$G/main/main.cpp"
+          grep -q 'direct_tex.py' "$G/scene/resources/compressed_texture.cpp"
+          grep -q 'direct_overlay_packs.py' "$G/core/config/project_settings.cpp"
+          grep -q 'direct_load_pump.py' "$G/core/io/resource_loader.cpp"
+          grep -q 'direct_render_cache_dir.py' "$G/servers/rendering/rendering_device.cpp"
+          so=$DIRECT_WORK/out/android-arm64/libgodot_android.so
+          for v in DROIDDECK_DIRECT_STALL_DUMP DROIDDECK_DIRECT_TIMELINE DROIDDECK_DIRECT_OVERLAY_PACKS DROIDDECK_DIRECT_TEX_HALF_ABOVE \
+                   DROIDDECK_DIRECT_LOAD_PUMP DROIDDECK_DIRECT_RENDER_CACHE_DIR DROIDDECK_DIRECT_FORCE_NO_BC DirectStall; do
+            grep -q -a "$v" "$so" || { echo "missing in the library: $v"; exit 1; }
+          done
       - name: Godot's Java half (aar)
         run: tools/direct/engine/build.sh aar
       - name: .NET kit (Mono for android-arm64, stock GodotSharp)
@@ -185,6 +201,21 @@ jobs:
           restore-keys: direct-scons-linux-x86_64-
       - name: Engine (linux-x86_64 template with the Direct patches)
         run: tools/direct/engine/build.sh linux-x86_64
+      - name: Stall watchdog and timeline, alone
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/diag"
+          g++ -std=c++17 -O1 -fno-omit-frame-pointer -pthread -Wall -Wextra -Itools/direct/engine/src -o "$RUNNER_TEMP/diag/diag_test" \
+            tools/direct/engine/tests/diag_test.cpp tools/direct/engine/src/direct_diag.cpp
+          "$RUNNER_TEMP/diag/diag_test" "$RUNNER_TEMP/diag" 2> /dev/null
+      - name: Texture path on synthetic BC textures (forced no-BC device, half size, ASTC overlay pack, cache folder)
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq xvfb libvulkan1 mesa-vulkan-drivers
+          tools/linuxfs/texpack/build.sh "$RUNNER_TEMP/droiddeck-ctex-astc"
+          CTEX_ASTC="$RUNNER_TEMP/droiddeck-ctex-astc" python3 -W ignore -m unittest tools/direct/tex/tests/test_texpack.py
+          tools/direct/tex/tests/run_textest.sh "$DIRECT_WORK/out/linux-x86_64/godot" "$RUNNER_TEMP/droiddeck-ctex-astc" "$RUNNER_TEMP/textest" 3 \
+            || { tail -30 "$RUNNER_TEMP"/textest/t/*.log; exit 1; }
       - name: .NET kit (CoreCLR for linux-x64, stock GodotSharp)
         run: DIRECT_KIT_CORECLR=1 tools/direct/engine/build_kit.sh linux-x64
       - name: Export the bench (a public C# test project) with the official editor

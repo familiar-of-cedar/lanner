@@ -89,7 +89,9 @@ class DirectLaunchActivity : Activity() {
             val extraArgs = intent.getStringExtra(DirectEngine.EXTRA_ARGS).orEmpty().split(' ').filter { it.isNotBlank() }
             val log = File(plan.paths.logs, "godot.log")
             val args = DirectEngine.commandLine(plan, listOf("--log-file", log.absolutePath) + extraArgs)
-            val env = DirectEngine.environment(plan, extraEnv)
+            val textures = DirectTex.choose(plan.game.pack, plan.paths.tex, extraEnv)
+            Log.i(TAG, textures.line)
+            val env = DirectEngine.environment(plan, textures.env + extraEnv)
             val library = plan.game.installDir.parentFile?.parentFile?.parentFile  // <library>/steamapps/common/<installdir>
             val mods = DirectMods.find(plan.game.installDir, userDir, library, plan.game.appId)
             if (mods.isNotEmpty()) {
