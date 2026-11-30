@@ -287,7 +287,8 @@ c_engine_switches() {
 c_textest() {
   need_tools xvfb-run; need_mem 2000
   ls /usr/share/vulkan/icd.d/lvp_icd*.json > /dev/null 2>&1 || skip "no lavapipe (mesa-vulkan-drivers)"
-  nice -n 10 "$T/tex/tests/run_textest.sh" "$GODOT" "$(ctex_tool)" "$D" 3 || { tail -n 12 "$D"/t/*.log | cut -c1-300; return 1; }
+  nice -n 10 "$T/tex/tests/run_textest.sh" "$GODOT" "$(ctex_tool)" "$D" 3 > "$D/harness.txt" 2>&1 || { tail -n 6 "$D"/t/*.log | cut -c1-300; cat "$D/harness.txt"; return 1; }
+  cat "$D/harness.txt"
 }
 
 run_limited() {  # name, the game's limit, env...
@@ -362,7 +363,7 @@ c_game_boot() {
   # folder of its own; a short one, because the socket path ($DIRECT_WORK/proof/xdg/wayland-1) is at most 107 bytes.
   local disp rc=0
   w=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/dpf.XXXXXX"); p=$w/proof; rt=$p/xdg; sway_pid=
-  trap '[ -z "$sway_pid" ] || { kill "$sway_pid"; pkill -s "$sway_pid"; } 2>/dev/null; [ $KEEP = 1 ] || command rm -rf "$w"' EXIT
+  trap '[ -z "$sway_pid" ] || { kill "$sway_pid"; pkill -s "$sway_pid"; } 2>/dev/null || true; [ $KEEP = 1 ] || command rm -rf "$w"' EXIT
   [ ${#rt} -le 90 ] || skip "no short enough folder for the compositor's socket ($rt)"
   mkdir -p "$w/out/linux-x86_64" "$rt"; chmod 700 "$rt"
   ln -sfn "$GODOT" "$w/out/linux-x86_64/godot"

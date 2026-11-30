@@ -8,6 +8,7 @@
 #   tools/direct/dev.sh --no-steam      do not build the bionic Steam shim
 #   tools/direct/dev.sh --lab-sideload  a lab-flavoured APK (versionName suffix -labsideload) that may load the engine
 #                                       library from the app's files folder; see the security note in devloop-2.md
+#   tools/direct/dev.sh desktop         the desktop engine and its kit, for tools/direct/preflight.sh
 #   tools/direct/dev.sh env             print the environment the other Direct scripts need on this machine
 #
 # The APK is the donor with this checkout's dex files, manifest, resources, own native libraries, engine library
@@ -44,6 +45,16 @@ if [ "${1:-}" = env ]; then
 fi
 
 ARGS=("$@")
+if [ "${1:-}" = desktop ]; then
+  # the desktop engine and CoreCLR kit tools/direct/preflight.sh runs its engine checks on
+  exec 9> "$W/.lock"; flock 9
+  mkdir -p "$W/logs"
+  DIRECT_TAIL=40 "$REPO/tools/direct/engine/build.sh" linux-x86_64 > "$W/logs/dev-desktop.log" 2>&1 || { tail -30 "$W/logs/dev-desktop.log" >&2; exit 1; }
+  DIRECT_KIT_CORECLR=1 "$REPO/tools/direct/engine/build_kit.sh" linux-x64 > "$W/logs/dev-desktop-kit.log" 2>&1 || { tail -30 "$W/logs/dev-desktop-kit.log" >&2; exit 1; }
+  echo "desktop engine: $W/out/linux-x86_64/godot, peak memory $(peak_mb)"
+  exit 0
+fi
+
 donor= steam=1 sideload=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -71,6 +82,8 @@ if [ -z "${DIRECT_IN_SCOPE:-}" ] && [ -z "${DIRECT_NO_SCOPE:-}" ] && command -v 
   export DIRECT_IN_SCOPE=1
   exec systemd-run --user --scope -q -p MemoryMax="${DIRECT_MEMORY_MAX:-12G}" -p MemoryHigh="${DIRECT_MEMORY_HIGH:-10G}" -p MemorySwapMax=0 nice "$0" "${ARGS[@]}"
 fi
+# If memory runs out anyway, the kernel should pick this build, not a live service.
+echo 900 > /proc/self/oom_score_adj 2> /dev/null || true
 peak_mb() { local f=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.peak; [ -n "${DIRECT_IN_SCOPE:-}" ] && [ -r "$f" ] && echo "$(( $(cat "$f") / 1048576 )) MB" || echo "not measured (no scope)"; }
 
 mkdir -p "$W/logs" "$W/donor" "$W/stamps"

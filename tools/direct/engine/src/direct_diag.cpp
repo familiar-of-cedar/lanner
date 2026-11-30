@@ -665,7 +665,7 @@ void mark(const char *p_name) {
 	}
 	char counters[600], line[900];
 	counters_text(counters, sizeof(counters));
-	snprintf(line, sizeof(line), "direct: timeline : +%.3f s %s | frames %llu | %s", boot_s() - process_start_boot_s, p_name,
+	snprintf(line, sizeof(line), "direct: timeline: +%.3f s %s | frames %llu | %s", boot_s() - process_start_boot_s, p_name,
 			(unsigned long long)frames.load(), counters);
 	say(line);
 }
