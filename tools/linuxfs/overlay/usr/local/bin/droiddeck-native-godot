@@ -788,6 +788,15 @@ def compose(game_dir, kit, engine, out, exe=None, steam=None, bridge=None):
 # (one line per job) and compile.lock sit in R2R_CACHE.
 
 R2R_TARGET = "linux-arm64-single"
+# DROIDDECK_NATIVE_R2R_MODE picks what goes in each image (docs/direct/aot-1.md). single: the assembly's own
+# code; the framework's generics over the game's types (async builders over the game's state machines, List<T>,
+# System.Text.Json metadata) stay with the JIT. generics: those are precompiled too, by supported switches.
+# bubble: one version bubble of the game's assemblies and the kit's framework, so framework code is inlined
+# and its generics precompiled; such an image only fits the exact files it was compiled against, which is why
+# the two wide modes' cache folder also names the set of game assemblies.
+R2R_MODE_FLAGS = {"single": [],
+                  "generics": ["--non-local-generics-module", "*", "--opt-cross-module", "*"],
+                  "bubble": ["--inputbubble", "--compilebubblegenerics"]}
 R2R_THREADS = os.environ.get("DROIDDECK_NATIVE_R2R_THREADS", "2")
 R2R_TIMEOUT_S = 1200
 R2R_RUNTIME_MAJOR = 9
@@ -797,6 +806,31 @@ LINUX_ARM64_R2R = ARM64 ^ 0x7B79  # a ReadyToRun image for Linux carries its mac
 
 def r2r_on(env=os.environ):
     return env.get("DROIDDECK_EXP_NATIVE_R2R") == "1"
+
+
+def r2r_mode(env=os.environ):
+    mode = env.get("DROIDDECK_NATIVE_R2R_MODE") or "single"
+    if mode not in R2R_MODE_FLAGS:
+        log(f"native-r2r: unknown DROIDDECK_NATIVE_R2R_MODE {mode!r}; using single")
+        return "single"
+    return mode
+
+
+def r2r_target(mode):
+    return "linux-arm64-" + mode
+
+
+def r2r_game_digest(keys):
+    """Names a set of game assemblies by the hashes of the IL crossgen2 is given ({name: key})."""
+    text = "".join(f"{name.lower()}={key}\n" for name, key in sorted(keys.items(), key=lambda item: item[0].lower()))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def r2r_mode_arguments(mode, name, references):
+    """crossgen2's mode switches and reference arguments for compiling `name` against `references` (paths)."""
+    others = [ref for ref in references if os.path.basename(ref).lower() != name.lower()]
+    flags = ("--inputbubbleref", "-r") if mode == "bubble" else ("-r",)
+    return list(R2R_MODE_FLAGS[mode]) + [arg for ref in others for flag in flags for arg in (flag, ref)]
 
 
 def r2r_cache(env=os.environ):
@@ -862,16 +896,20 @@ def kit_runtime_version(kit):
     return None
 
 
-def r2r_tag(kit, crossgen2):
-    """The cache folder name for images compiled by this crossgen2 version against this kit."""
-    tag = f"{R2R_TARGET}__fx{kit_runtime_version(kit)}"
+def r2r_tag(kit, crossgen2, mode="single", game_digest=None):
+    """The cache folder name for images compiled by this crossgen2 version against this kit (and, in the wide
+    modes, against this set of game assemblies)."""
+    tag = f"{r2r_target(mode)}__fx{kit_runtime_version(kit)}"
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(kit)), "VERSION")) as f:
             component = f.read().strip()[:12]
         tag += f"-{component}" if component else ""
     except OSError:
         pass
-    return re.sub(r"[^A-Za-z0-9._+-]", "_", f"{tag}__cg{crossgen2}")
+    tag = f"{tag}__cg{crossgen2}"
+    if mode != "single" and game_digest:
+        tag += f"__g{game_digest}"
+    return re.sub(r"[^A-Za-z0-9._+-]", "_", tag)
 
 
 def _sha256(data):
@@ -968,18 +1006,20 @@ def _r2r_compose(data_dir, win, taken, kit, env):
         log(f"native-r2r: crossgen2 {version} does not fit the kit's .NET {fx}; running on the JIT")
         return None
     cache = r2r_cache(env)
-    tag = r2r_tag(kit, version)
-    folder = os.path.join(cache, tag)
+    mode = r2r_mode(env)
     root = r2r_pristine_root(env)
     manifest = r2r_pristine_manifest(root)
-    cached, missing = [], []
+    inputs = []
     for name in taken:
         if not name.lower().endswith(".dll"):
             continue
         used, image = r2r_input(os.path.join(win, name), manifest, root)
-        if image is None:
-            continue
-        key = _sha256(image)
+        if image is not None:
+            inputs.append((name, used, _sha256(image)))
+    tag = r2r_tag(kit, version, mode, r2r_game_digest({name: key for name, _, key in inputs}))
+    folder = os.path.join(cache, tag)
+    cached, missing = [], []
+    for name, used, key in inputs:
         path = os.path.join(folder, key + ".dll")
         if r2r_cached(path):
             place(path, os.path.join(data_dir, name))
@@ -993,7 +1033,7 @@ def _r2r_compose(data_dir, win, taken, kit, env):
         + ("" if not missing else f"; {len(missing)} to compile after the first frame" if can_compile
            else f"; cannot compile the other {len(missing)}: crossgen2 lacks {os.path.basename(jit)}"))
     return {"tag": tag, "folder": folder, "cache": cache, "crossgen2": crossgen2, "pristine": root, "data": data_dir,
-            "cached": cached, "missing": missing, "can_compile": can_compile}
+            "cached": cached, "missing": missing, "can_compile": can_compile, "mode": mode}
 
 
 def r2r_after_first_frame(report, env=os.environ):
@@ -1040,7 +1080,7 @@ def r2r_job(plan_path, run=subprocess.run, clock=time.monotonic):
         os.unlink(plan_path)
     except OSError:
         pass
-    cache, folder, tag = plan["cache"], plan["folder"], plan["tag"]
+    cache, folder, tag, mode = plan["cache"], plan["folder"], plan["tag"], plan.get("mode", "single")
 
     def note(line):
         with open(os.path.join(cache, "compile.log"), "a") as f:
@@ -1085,7 +1125,7 @@ def r2r_job(plan_path, run=subprocess.run, clock=time.monotonic):
                 f.write(il)
             cmd = ([plan["crossgen2"], source, "-o", output, "--targetos", "linux", "--targetarch", "arm64", "-O",
                     "--parallelism", R2R_THREADS]
-                   + [arg for ref in references if ref.lower() != name.lower() for arg in ("-r", os.path.join(refs, ref))])
+                   + r2r_mode_arguments(mode, name, [os.path.join(refs, ref) for ref in references]))
             try:
                 result = run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              timeout=R2R_TIMEOUT_S)
@@ -1114,7 +1154,7 @@ def r2r_job(plan_path, run=subprocess.run, clock=time.monotonic):
                 failed.append(f"{name} (exit {code}: {why})")
         if compiled:  # a new kit or compiler: images for the old one are no longer looked up
             for other in os.listdir(cache):
-                if other.startswith(R2R_TARGET + "__") and other != tag:
+                if other.startswith(r2r_target(mode) + "__") and other != tag:
                     shutil.rmtree(os.path.join(cache, other), ignore_errors=True)
         note(f"native-r2r {tag}: compiled {len(compiled)} of {len(plan['missing'])} "
              f"({size_in / 2**20:.1f} MB IL -> {size_out / 2**20:.1f} MB) in {clock() - began:.0f} s"
@@ -1158,6 +1198,70 @@ def guest_icu(dirs=GUEST_LIB_DIRS):
             if all(os.path.exists(os.path.join(d, f"lib{n}.so.{major}")) for n in ("icuuc", "icui18n", "icudata")):
                 return os.path.join(d, f"libicuuc.so.{major}")
     return None
+
+
+# --- JIT census and profile trace (DROIDDECK_NATIVE_JIT_CENSUS=1, DROIDDECK_NATIVE_PGO_TRACE=1), both off ---
+#
+# Census: the runtime appends one line per method its JIT compiles (name, tier, sizes) to jit-census.txt in the
+# session's log folder, and a thread here samples that file's size ten times a second into
+# jit-census-marks.txt ("<unix seconds> <bytes>"), so tools/direct/aot/jit_census.py can list what was compiled
+# after a moment in time (a fight's start). Profile trace: an EventPipe file with the method events dotnet-pgo
+# turns into a .mibc profile for crossgen2 (tools/direct/aot/precompile.py --mibc). docs/direct/aot-1.md.
+JIT_CENSUS_FILE, JIT_CENSUS_MARKS, PGO_TRACE_FILE = "jit-census.txt", "jit-census-marks.txt", "pgo-trace.nettrace"
+PGO_TRACE_PROVIDERS = "Microsoft-Windows-DotNETRuntime:0x1E000080018:4"
+JIT_CENSUS_EVERY_S = 0.1
+
+
+def census_folder(source):
+    return source.get("DROIDDECK_GAME_LOG_DIR") or source.get("BL_DEBUG_DIR") or CACHE
+
+
+def jit_census_env(env, source=os.environ):
+    """(env, census file or None): the engine's environment with the census and the profile trace asked for."""
+    census = None
+    if source.get("DROIDDECK_NATIVE_JIT_CENSUS") == "1":
+        folder = census_folder(source)
+        census = os.path.join(folder, JIT_CENSUS_FILE)
+        try:
+            os.makedirs(folder, exist_ok=True)
+            for name in (JIT_CENSUS_FILE, JIT_CENSUS_MARKS):
+                open(os.path.join(folder, name), "w").close()
+        except OSError as error:
+            log(f"native-jit-census: cannot write in {folder} ({error}); census off")
+            census = None
+        else:
+            env = dict(env, DOTNET_JitStdOutFile=census, DOTNET_JitDisasmSummary="1")
+            log(f"native-jit-census: methods the JIT compiles to {census}, size samples to {JIT_CENSUS_MARKS}")
+    if source.get("DROIDDECK_NATIVE_PGO_TRACE") == "1":
+        if any(name in env for name in ("DOTNET_EnableEventPipe", "COMPlus_EnableEventPipe")):
+            log("native-pgo-trace: EventPipe already set in the environment; left as it is")
+        else:
+            trace = os.path.join(census_folder(source), PGO_TRACE_FILE)
+            env = dict(env, DOTNET_EnableEventPipe="1", DOTNET_EventPipeOutputStreaming="1",
+                       DOTNET_EventPipeOutputPath=trace, DOTNET_EventPipeConfig=PGO_TRACE_PROVIDERS)
+            log(f"native-pgo-trace: method events to {trace}")
+    return env, census
+
+
+def jit_census_watch(census, every=JIT_CENSUS_EVERY_S, clock=time.time, sleep=time.sleep, stop=None):
+    """Appends "<unix seconds> <size of the census file>" to the marks file whenever the size changed."""
+    marks = os.path.join(os.path.dirname(census), JIT_CENSUS_MARKS)
+    last = -1
+    with open(marks, "a", buffering=1) as out:
+        while not (stop and stop()):
+            try:
+                size = os.path.getsize(census)
+            except OSError:
+                size = 0
+            if size != last:
+                out.write("%.3f %d\n" % (clock(), size))
+                last = size
+            sleep(every)
+
+
+def jit_census_start(census):
+    if census:
+        threading.Thread(target=jit_census_watch, args=(census,), name="jit-census", daemon=True).start()
 
 
 def engine_env(env, icu=None, system_icu=None):
@@ -1898,6 +2002,8 @@ def main(argv=None):
             log(f"ICU: {ICU['package']} from {icu} (app-local)")
     env = dict(engine_env(os.environ, icu, system_icu))
     env["DROIDDECK_NATIVE_GAME"] = "1"  # the app's telemetry counts this process (memory, swap, faults) as the game's
+    env, census = jit_census_env(env)
+    jit_census_start(census)
     if a.command == "prestart":  # the Steam client may not be up yet: no Steam probe; the game waits at its first call
         try:
             return prestart(line_buffered(cmd), env, hold, {"argv": key, "environ": dict(os.environ),

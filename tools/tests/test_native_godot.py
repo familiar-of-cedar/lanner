@@ -948,6 +948,35 @@ class NativeR2RTest(unittest.TestCase):
         self.assertNotIn("native-r2r", err)
         self.assertIsNone(NG["r2r_after_first_frame"](r))
 
+    def test_bubble_mode_has_its_own_cache_folder_and_switches(self):
+        with unittest.mock.patch.dict(os.environ, {"DROIDDECK_NATIVE_R2R_MODE": "bubble"}):
+            r, err = self.compose()
+            r2r = r["r2r"]
+            self.assertEqual("bubble", r2r["mode"])
+            # The wide modes' folder also names the set of game assemblies the images were compiled against.
+            self.assertRegex(r2r["tag"], r"^linux-arm64-bubble__fx9\.0\.0__cg9\.0\.23__g[0-9a-f]{16}$")
+            keys = {m["name"]: m["key"] for m in r2r["missing"]}
+            self.assertEqual(r2r["tag"], NG["r2r_tag"](str(self.kit), "9.0.23", "bubble", NG["r2r_game_digest"](keys)))
+            rc, log = self.job(r2r)
+            self.assertEqual(0, rc)
+            self.assertIn("compiled 2 of 2", log)
+            args = next(c for c in self.crossgen2_calls() if c["args"][0].endswith("in-sts2.dll"))["args"]
+            self.assertIn("--inputbubble", args)
+            self.assertIn("--compilebubblegenerics", args)
+            for flag in ("-r", "--inputbubbleref"):
+                refs = sorted(os.path.basename(args[i + 1]) for i, a in enumerate(args) if a == flag)
+                self.assertEqual(["0Harmony.dll", "GodotSharp.dll", "System.Private.CoreLib.dll"], refs)
+            r, err = self.compose()
+            self.assertEqual([], r["r2r"]["missing"])
+        # Back in the default mode nothing of the bubble's is used.
+        r, err = self.compose()
+        self.assertEqual("single", r["r2r"]["mode"])
+        self.assertEqual(2, len(r["r2r"]["missing"]))
+        with unittest.mock.patch.dict(os.environ, {"DROIDDECK_NATIVE_R2R_MODE": "nonsense"}):
+            r, err = self.compose()
+        self.assertEqual("single", r["r2r"]["mode"])
+        self.assertIn("unknown DROIDDECK_NATIVE_R2R_MODE", err)
+
     def test_compiles_after_a_miss_and_uses_the_cache_next_time(self):
         stale = self.cache / "linux-arm64-single__fx9.0.0__cg9.0.1"
         stale.mkdir(parents=True)
