@@ -339,6 +339,56 @@ Conn *thread_conn()
     return &t_conn;
 }
 
+// ---- switches (docs/direct/input-2.md) ---------------------------------------------------------------------
+// LANNER_STEAM_INPUT=steam|none            default steam: every ISteamInput call goes to Steam.
+//                                          none: GetConnectedControllers answers 0 here (annotations.SWITCHED_LOCAL).
+// LANNER_STEAM_OVERLAY_NOTICES=drop|pass   default drop: GameOverlayActivated_t is not handed to the game
+//                                          (annotations.DROPPED_CALLBACKS). pass: delivered as Steam sent it.
+std::atomic<bool> g_switch[kSwitches];
+std::atomic<bool> g_overlay_pass{false};
+std::once_flag g_switch_env;
+
+void switches_read_env()
+{
+    std::call_once(g_switch_env, [] {
+        const char *input = getenv("LANNER_STEAM_INPUT"), *overlay = getenv("LANNER_STEAM_OVERLAY_NOTICES");
+        if (input && *input && strcmp(input, "steam") != 0 && strcmp(input, "none") != 0)
+            logf("LANNER_STEAM_INPUT='%s' is not steam or none; using steam", input);
+        if (overlay && *overlay && strcmp(overlay, "drop") != 0 && strcmp(overlay, "pass") != 0)
+            logf("LANNER_STEAM_OVERLAY_NOTICES='%s' is not drop or pass; using drop", overlay);
+        g_switch[kSwitchInputNone] = input && strcmp(input, "none") == 0;
+        g_overlay_pass = overlay && strcmp(overlay, "pass") == 0;
+        logf("Steam Input: %s; Steam overlay notices: %s",
+             g_switch[kSwitchInputNone].load()
+                 ? "none (LANNER_STEAM_INPUT=none: no Steam Input controller is reported to the game)"
+                 : "as Steam answers",
+             g_overlay_pass.load() ? "passed to the game (LANNER_STEAM_OVERLAY_NOTICES=pass)" : "not passed to the game");
+    });
+}
+
+// A callback the game does not get (annotations.DROPPED_CALLBACKS). Every arrival is logged while its content
+// changes (and the first few regardless), so the lab can read what Steam said whichever way the switch is.
+bool drop_callback(int id, const std::vector<uint8_t> &data)
+{
+    if (id != GameOverlayActivated_t::k_iCallback)
+        return false;
+    switches_read_env();
+    GameOverlayActivated_t n;
+    memset(&n, 0, sizeof n);
+    memcpy(&n, data.data(), std::min(data.size(), sizeof n));
+    static std::atomic<int> said{0}, last{-1};
+    const bool pass = g_overlay_pass.load();
+    if (last.exchange(n.m_bActive) != n.m_bActive || said.load() < 8) {
+        said++;
+        logf("Steam sent GameOverlayActivated_t: active %d, user initiated %d, app %u, overlay pid %u (%zu bytes): %s",
+             n.m_bActive, n.m_bUserInitiated ? 1 : 0, n.m_nAppID, n.m_dwOverlayPID, data.size(),
+             pass ? "passed to the game (LANNER_STEAM_OVERLAY_NOTICES=pass)"
+                  : "not passed to the game: it is about the proxy process in the container; this process has no "
+                    "Steam overlay (LANNER_STEAM_OVERLAY_NOTICES=pass passes it on)");
+    }
+    return !pass;
+}
+
 void parse_pump_locked(HSteamPipe pipe)
 {
     Reader r(g_anchor_in.data(), g_anchor_in.size());
@@ -370,7 +420,7 @@ void parse_pump_locked(HSteamPipe pipe)
                 }
             }
         }
-        if (!r.bad)
+        if (!r.bad && !drop_callback(m.id, m.data))
             g_queue[pipe].push_back(std::move(m));
     }
     if (r.bad)
@@ -508,6 +558,7 @@ ESteamAPIInitResult do_init(uint32_t kind, const char *versions, SteamErrMsg *er
     g_user_pipe = 0;
     g_server_pipe = 0;
     g_generation++;
+    switches_read_env();  // logs the two switches once, at the first init
     logf("SteamAPI init result %d%s%s", static_cast<int>(result), msg[0] ? ": " : "", msg);
     if (err_out)
         memcpy(*err_out, msg, sizeof msg);
@@ -637,6 +688,23 @@ void cache_put(int slot, uint64_t value, CacheTicket t)
     if (t.epoch != g_epoch.load() || t.generation != g_generation.load())
         return;
     g_cache[slot] = {true, value, now_us(), t.epoch, t.generation};
+}
+
+bool switched_local(int sw, uint32_t method, const char *why)
+{
+    switches_read_env();
+    if (sw < 0 || sw >= kSwitches || !g_switch[sw].load())
+        return false;
+    static std::mutex mu;
+    static std::vector<bool> seen;
+    std::lock_guard<std::mutex> lk(mu);
+    if (seen.size() < g_count)
+        seen.resize(g_count);
+    if (method < g_count && !seen[method]) {
+        seen[method] = true;
+        logf("%s is answered in this process, not by Steam: %s", g_names[method], why);
+    }
+    return true;
 }
 
 void local_answer(uint32_t method)
@@ -888,6 +956,14 @@ LANNER_EXPORT void lanner_steam_set_cache(int enabled, long is_running_ttl_ms)
     g_cache_on = enabled != 0;
     g_running_ttl_us = 1000 * is_running_ttl_ms;
     cache_clear();
+}
+
+// input_none: 1 = LANNER_STEAM_INPUT=none, 0 = steam. overlay_pass: 1 = LANNER_STEAM_OVERLAY_NOTICES=pass, 0 = drop.
+LANNER_EXPORT void lanner_steam_set_switches(int input_none, int overlay_pass)
+{
+    switches_read_env();  // the environment is read once, before this replaces it
+    g_switch[kSwitchInputNone] = input_none != 0;
+    g_overlay_pass = overlay_pass != 0;
 }
 
 // 0 never connected, 1 connected, 2 lost.

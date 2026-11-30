@@ -7,6 +7,7 @@
 //   LANNER_MOCK_EVENTS=FILE  appended: init / shutdown
 //   LANNER_MOCK_PATH=PATH    path-returning functions return PATH (tests of the shim's path translation)
 //   LANNER_MOCK_SHUTDOWN_STALL_MS=N   SteamAPI_Shutdown takes N ms (a Steam that does not let go)
+//   LANNER_MOCK_ANSWERS=F=N,F=N   those functions return the number N (mock.h, scripted)
 //   LANNER_MOCK_CONTROL=FILE read and removed at each callback frame: "post ID SEED SIZE", "postbytes ID HEX",
 //                            "sleep MS", "crash"
 #define STEAM_API_EXPORTS
@@ -114,6 +115,32 @@ const char *path_ret(H &h)
 {
     const char *path = getenv("LANNER_MOCK_PATH");
     return path ? path : h.cstr();
+}
+
+bool scripted(const char *name, long long *value)
+{
+    static const std::map<std::string, long long> *answers = [] {
+        auto *m = new std::map<std::string, long long>;
+        const char *env = getenv("LANNER_MOCK_ANSWERS");
+        std::string text = env ? env : "";
+        for (size_t at = 0; at < text.size();) {
+            size_t end = text.find(',', at);
+            if (end == std::string::npos)
+                end = text.size();
+            size_t eq = text.find('=', at);
+            if (eq != std::string::npos && eq < end)
+                (*m)[text.substr(at, eq - at)] = atoll(text.c_str() + eq + 1);
+            at = end + 1;
+        }
+        return m;
+    }();
+    if (answers->empty())
+        return false;
+    auto it = answers->find(name);
+    if (it == answers->end())
+        return false;
+    *value = it->second;
+    return true;
 }
 
 void complete(uint64_t call, int callback_id, size_t size, H &h)

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "wire.h"
@@ -108,6 +109,20 @@ inline bool H::ret<bool>()
 // functions. The test then checks what the Android side gets after translation.
 void path_fill(char *buf, size_t cap);
 const char *path_ret(H &h);
+
+// LANNER_MOCK_ANSWERS="Function=number,Function=number": those functions return that number instead of the hash-derived
+// value (numbers, bools and enums only; everything else about the call is unchanged). For tests that run a real caller
+// against the double and need a fixed world, e.g. "Steam is running, no Steam Input controller" (tests/pad_engine.sh).
+bool scripted(const char *name, long long *value);
+template <class T>
+void script(const char *name, T &v)
+{
+    if constexpr (std::is_arithmetic<T>::value || std::is_enum<T>::value) {
+        long long s;
+        if (scripted(name, &s))
+            v = static_cast<T>(s);
+    }
+}
 
 // A call result that the next callback frame announces (SteamAPICallCompleted_t) and hands out.
 void complete(uint64_t call, int callback_id, size_t size, H &h);
