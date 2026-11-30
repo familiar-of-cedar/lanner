@@ -56,7 +56,7 @@ class DirectLaunchActivity : Activity() {
         try {
             val started = System.nanoTime()
             unpackKit(plan.paths.kit)
-            for (dir in listOf(plan.paths.logs, plan.paths.cache, plan.userDir)) dir.mkdirs()
+            for (dir in listOf(plan.paths.logs, plan.paths.cache)) dir.mkdirs()
             val natives = plan.paths.native.listFiles { f -> f.isFile && f.name.endsWith(".so") }.orEmpty().map { it to it.name }
             // The Linux Steamworks.NET the APK carries goes in first (replacing any file there), checked against the build's sha256.
             val pinned = DirectManaged.Pinned(BuildConfig.DIRECT_STEAMWORKS_NET_RELEASE, BuildConfig.DIRECT_STEAMWORKS_NET_SHA256)
@@ -67,6 +67,12 @@ class DirectLaunchActivity : Activity() {
             val aotMode = DirectEngine.aotMode(extraEnv)
             // A typo in the save guard's switches is refused here, before anything starts (it must not silently run unguarded).
             DirectSaveGuard.mode(extraEnv[DirectSaveGuard.ENV_MODE]); DirectSaveGuard.max(extraEnv[DirectSaveGuard.ENV_MAX])
+            val proxyAuto = DirectSteamProxy.enabled(extraEnv[DirectSteamProxy.ENV_MODE])
+            if (proxyAuto) DirectSteamProxy.waitMs(extraEnv[DirectSteamProxy.ENV_WAIT_MS])
+            // The user folder is the game's own unless direct_env points it at a copy; the guard in abort mode needs it to exist.
+            val userDir = DirectEngine.effectiveUserDir(plan, extraEnv)
+            if (userDir == plan.userDir) userDir.mkdirs()
+            DirectEngine.saveGuardProblem(plan, extraEnv)?.let { throw IllegalStateException(it) }
             val aot = DirectEngine.aotImages(aotMode, plan.paths.aot)
             val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
                 aot = aot, natives = natives, managed = managed, properties = DirectEngine.preInitProperties(extraEnv))
@@ -85,24 +91,46 @@ class DirectLaunchActivity : Activity() {
             val args = DirectEngine.commandLine(plan, listOf("--log-file", log.absolutePath) + extraArgs)
             val env = DirectEngine.environment(plan, extraEnv)
             val library = plan.game.installDir.parentFile?.parentFile?.parentFile  // <library>/steamapps/common/<installdir>
-            val mods = DirectMods.find(plan.game.installDir, plan.userDir, library, plan.game.appId)
+            val mods = DirectMods.find(plan.game.installDir, userDir, library, plan.game.appId)
             if (mods.isNotEmpty()) {
                 // #23: presence only, nothing is read or copied.
                 Log.w(TAG, "mods found (${mods.joinToString { it.path }}); ${DirectMods.WARNING} ${DirectMods.ISSUE}")
                 runOnUiThread { Toast.makeText(this, DirectMods.WARNING, Toast.LENGTH_LONG).show() }
             }
-            Log.i(TAG, "engine arguments: ${args.size}; environment: ${env.keys.joinToString(" ")}; user folder ${plan.userDir}")
+            Log.i(TAG, "engine arguments: ${args.size}; environment: ${env.keys.joinToString(" ")}; user folder $userDir")
             val engine = Intent().setComponent(ComponentName(packageName, DirectEngine.ACTIVITY))
                 .putExtra(EXTRA_COMMAND_LINE_PARAMS, args.toTypedArray())
                 .putExtra(EXTRA_ENVIRONMENT, env.map { "${it.key}=${it.value}" }.toTypedArray())
                 .putExtra(EXTRA_DOTNET_DIR, plan.paths.dotnet.absolutePath)
                 .putExtra(DirectEngine.EXTRA_APP_ID, plan.game.appId)
                 .putExtra(EXTRA_ON_SCREEN_PAD, intent.getBooleanExtra(EXTRA_ON_SCREEN_PAD, true))
+            if (proxyAuto) {
+                // Off the lab's hands: the proxy is started here (the container session is in this process) and stopped when the engine's process is gone.
+                when (val o = DirectSteamProxy.start(this, plan.game.appId, extraEnv)) {
+                    is DirectSteamProxy.Outcome.Failed -> throw IllegalStateException("Steam proxy not started: ${o.reason}")
+                    is DirectSteamProxy.Outcome.Started -> Log.i(TAG, "steam proxy started: ${o.line}")
+                }
+                watchEngineAndStopProxy(extraEnv)
+            }
             runOnUiThread { startActivity(engine); finish() }
         } catch (e: Exception) {
             Log.e(TAG, "could not prepare the launch", e)
             runOnUiThread { refuse(e.message ?: e.toString()) }
         }
+    }
+
+    /** Waits for the `:direct` process to appear and then to end, and stops the proxy. The proxy stops by itself when the game quits; this covers a cancel or a crash before the game connected. */
+    private fun watchEngineAndStopProxy(env: Map<String, String>) {
+        val context = applicationContext
+        Thread({
+            val manager = context.getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            val name = "$packageName:direct"
+            fun alive() = manager.runningAppProcesses.orEmpty().any { it.processName == name }
+            var waited = 0
+            while (!alive() && waited < 60_000) { Thread.sleep(500); waited += 500 }
+            while (alive()) Thread.sleep(2_000)
+            DirectSteamProxy.stop(context, env)
+        }, "direct-proxy-watch").apply { isDaemon = true; start() }
     }
 
     /** The kit travels in the APK as one stored zip; it is unpacked once per installed build. */

@@ -119,11 +119,33 @@ object DirectEngine {
     fun commandLine(plan: Plan.Ready, extra: List<String> = emptyList()): List<String> =
         listOf("--main-pack", plan.game.pack.absolutePath, "--rendering-driver", "vulkan", "--print-fps") + extra
 
-    /** Process environment the engine reads at start; set before the engine library is initialised. */
+    /** The user folder the engine will use: `DROIDDECK_DIRECT_USER_DIR` from the launch environment (a copy of the saves for a lab run) or the plan's own. */
+    fun effectiveUserDir(plan: Plan.Ready, extra: Map<String, String>): File =
+        extra[ENV_USER_DIR]?.takeIf { it.isNotBlank() }?.let { File(it) } ?: plan.userDir
+
+    /**
+     * Abort mode must not start without something to watch: the guard (DirectEngineActivity) silently has nothing to do when
+     * the user folder does not exist, which with `DROIDDECK_DIRECT_USER_DIR=<copy>` mistyped would run unguarded. Returns the
+     * reason to refuse the launch, or null.
+     */
+    fun saveGuardProblem(plan: Plan.Ready, extra: Map<String, String>): String? {
+        if (DirectSaveGuard.mode(extra[DirectSaveGuard.ENV_MODE]) != DirectSaveGuard.Mode.ABORT) return null
+        val dir = effectiveUserDir(plan, extra)
+        if (dir.isDirectory) return null
+        return "${DirectSaveGuard.ENV_MODE}=abort but the user folder $dir does not exist, so nothing could be watched " +
+            "(${if (extra[ENV_USER_DIR].isNullOrBlank()) "the game has no saves yet" else "$ENV_USER_DIR points at a missing copy"})"
+    }
+
+    /**
+     * Process environment the engine reads at start; set before the engine library is initialised. [extra] (`direct_env`) wins over every
+     * default. When a Steam shim is installed the Steam settings get defaults too: the socket the container's proxy listens on
+     * (`lanner-steam-run --socket /tmp/lst.sock`, seen from Android under the rootfs) and the path prefix that turns Steam's container paths into
+     * Android ones. Both come from the app's real files folder, not a hard-coded user.
+     */
     fun environment(plan: Plan.Ready, extra: Map<String, String> = emptyMap()): Map<String, String> = (linkedMapOf(
         "DROIDDECK_DIRECT" to "1",
         "DROIDDECK_DIRECT_DOTNET_DIR" to plan.paths.dotnet.absolutePath,
-        "DROIDDECK_DIRECT_USER_DIR" to plan.userDir.absolutePath,
+        ENV_USER_DIR to plan.userDir.absolutePath,
         "DROIDDECK_DIRECT_CACHE_DIR" to plan.paths.cache.absolutePath,
         // The same choices the container engine runs with: the game is 2D, Forward+ only costs start-up time.
         "DROIDDECK_NATIVE_RENDERING_METHOD" to "mobile",
@@ -132,7 +154,20 @@ object DirectEngine {
         "DROIDDECK_NATIVE_INPUT_FLUSH" to "process",
         "SteamAppId" to plan.game.appId,
         "SteamGameId" to plan.game.appId,
-    ) + extra).let(::withCensus)
+    ) + steamDefaults(plan) + extra).let(::withCensus)
+
+    const val ENV_USER_DIR = "DROIDDECK_DIRECT_USER_DIR"
+    const val ENV_STEAM_SOCKET = "LANNER_STEAM_SOCKET"
+    const val ENV_STEAM_ROOT_PREFIX = "LANNER_STEAM_ROOT_PREFIX"
+    /** The socket as the container's launcher names it (`lanner-steam-run --socket`). */
+    const val GUEST_STEAM_SOCKET = "/tmp/lst.sock"
+
+    /** Where the proxy's socket is, seen from Android. */
+    fun steamSocket(paths: Paths): File = File(paths.rootfs, GUEST_STEAM_SOCKET.removePrefix("/"))
+
+    internal fun steamDefaults(plan: Plan.Ready): Map<String, String> =
+        if (plan.shim == null) emptyMap()
+        else linkedMapOf(ENV_STEAM_SOCKET to steamSocket(plan.paths).absolutePath, ENV_STEAM_ROOT_PREFIX to plan.paths.rootfs.absolutePath)
 
     internal fun parseEnv(text: String?): Map<String, String> = text.orEmpty().split('\n', ';').mapNotNull { line ->
         val eq = line.indexOf('=')

@@ -140,6 +140,35 @@ proxy (D3) so that a pad press reaches the panel in under 50 ms.
 | S5 | **Done (steam-3 section 2):** `IsSteamRunning` (250 ms) and `GetHSteamPipe` (per init) are answered from a cache in the shim; the per-frame Steam cost is one callback pump | 2 synchronous round trips per frame removed |
 | S6 | **Done (steam-3 section 4):** paths Steam returns (`GetItemInstallInfo`, `GetAppInstallDir`, the Steam Input glyph files, ...) and paths the game gives Steam (`SetInputActionManifestFilePath`, screenshots, UGC upload) are translated between the container's and Android's view through `LANNER_STEAM_ROOT_PREFIX` / `LANNER_STEAM_PATH_MAP`. **D1/the host must set them** | the game's workshop folder and Steam Input glyphs open |
 
+### A Direct launch with Steam: the sequence (lab 7)
+
+Steam lives in the container; the game is an Android process. Two programs have to be up in a fixed order, and three settings connect them
+(the host sets two as defaults, `DirectEngine.environment`):
+
+| setting | value | set by |
+|---|---|---|
+| socket, container side | `lanner-steam-run --socket /tmp/lst.sock` | the launch command below (`DirectEngine.GUEST_STEAM_SOCKET`) |
+| `LANNER_STEAM_SOCKET` (engine environment) | `<files>/linuxfs/tmp/lst.sock`, the same file seen from Android | host default when a shim is installed; `direct_env` overrides |
+| `LANNER_STEAM_ROOT_PREFIX` (engine environment) | `<files>/linuxfs`, from `Context.getFilesDir()` (on the lab phone `/data/user/0/chat.comb.lanner/files/linuxfs`) | host default when a shim is installed; `direct_env` overrides (an empty value turns translation off) |
+
+By hand (the default; the lab does this):
+
+1. A container session is running (`droiddeckctl start ...`) and Steam is logged in offline as in lab 6; the files of `direct-steam-arm64` are in the
+   guest at `/opt/lanner-steam/` (`lanner-steam-run`, `lanner-steam-proxy`, `valve/libsteam_api64.so` with Valve's library beside it) and the
+   bionic shim from `direct-steam-x86_64` is `files/direct/native/2868840/libsteam_api.so`.
+2. Start the proxy, detached, and wait for it to listen (exit 0, one line with the proxy pid; well under a second):
+   `droiddeckctl guest -- /opt/lanner-steam/lanner-steam-run --detach --app 2868840 --socket /tmp/lst.sock --lib /opt/lanner-steam/valve/libsteam_api64.so --proxy /opt/lanner-steam/lanner-steam-proxy --wait-ms 90000 --log /tmp/lanner-steam-2868840.log`.
+   (`--watch-pid <engine pid>` is optional; the host does not know the `:direct` pid before it starts, so the by-hand sequence relies on `--wait-ms` and on the proxy stopping
+   when the game's connection closes.)
+3. Start Direct: `am start -n chat.comb.lanner/.direct.DirectLaunchActivity --es direct_app_id 2868840 --es direct_env "..."`. Nothing about the socket or the path prefix is needed in `direct_env` any more.
+4. After the session: `/tmp/lanner-steam-2868840.log` ends with `proxy reaped`; to stop early, `droiddeckctl guest -- /opt/lanner-steam/lanner-steam-run --stop --socket /tmp/lst.sock`.
+
+With the host doing it (`DROIDDECK_DIRECT_STEAM_PROXY=auto` in `direct_env`; default off; **not run on a phone**): `DirectLaunchActivity` (main process, where the
+container session and its guest agent are) runs the command of step 2 through the same guest agent `droiddeckctl guest` uses, before it starts the engine, and refuses the
+launch with the launcher's reason if the proxy does not come up, if there is no running session, or if Setup > Diagnostics > Debugging tools is off. A watcher thread then
+waits for the `chat.comb.lanner:direct` process to appear and to end and runs `--stop`. Layout overrides: `DROIDDECK_DIRECT_STEAM_PROXY_DIR` (default `/opt/lanner-steam`),
+`DROIDDECK_DIRECT_STEAM_PROXY_WAIT_MS` (default 90000). The proxy cannot be given the engine's pid this way (it is not known yet); the watcher replaces `--watch-pid`.
+
 ### What D4 provides
 
 - `tools/native-engine/patches/input_same_frame.py` and its test (`InputSameFramePatchTest`).
