@@ -112,6 +112,19 @@ class DirectEngineActivity : GodotActivity() {
         godot?.runOnRenderThread { pad.connect() }
     }
 
+    // The engine draws nothing while the activity is paused (app in the background, screen off), so the stall watchdog
+    // (docs/direct/lab8-build.md) sees "no frame" for as long as that lasts and dumps at 10 s and 30 s. These two lines
+    // are what tells a deliberate pause from a hang when reading stall.txt: a dump inside a paused interval is not a hang.
+    override fun onPause() {
+        Log.i(TAG, "activity paused (frames stop; a stall dump inside this interval is not a hang)")
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Log.i(TAG, "activity resumed")
+    }
+
     override fun onGodotForceQuit(instance: Godot) {
         Log.i(TAG, "engine asked to quit")
         pacing?.stop()

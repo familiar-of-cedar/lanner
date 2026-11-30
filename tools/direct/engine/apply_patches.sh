@@ -23,9 +23,10 @@ run "$P/canvas_group_hoist.py" "$G"
 run "$P/canvas_batch_census.py" "$G"
 run "$P/canvas_reorder.py" "$G"
 run "$P/canvas_trace.py" "$G"
-# Squad D4's input patch (docs/direct/interfaces.md, I1), once its branch is merged; Direct turns on its
-# "process" part with DROIDDECK_NATIVE_INPUT_FLUSH (DirectEngine.environment).
-[ -f "$P/input_same_frame.py" ] && run "$P/input_same_frame.py" "$G"
+# Squad D4's input patch (docs/direct/interfaces.md, I1); Direct turns on its "process" part with
+# DROIDDECK_NATIVE_INPUT_FLUSH (DirectEngine.environment). Not optional any more (lab 7 ran an engine without it because
+# this line was conditional): a missing file fails the build.
+run "$P/input_same_frame.py" "$G"
 # X11 only (STEAM_GAME window property for gamescope): there is no X server and no gamescope in Direct. Kept for
 # the desktop proof build so that build is the container engine plus the Direct patches.
 case "$TARGET" in linux-*) run "$P/x11_steam_game.py" "$G" ;; esac

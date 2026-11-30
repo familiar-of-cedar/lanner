@@ -112,6 +112,22 @@ jobs:
                    DROIDDECK_DIRECT_LOAD_PUMP DROIDDECK_DIRECT_RENDER_CACHE_DIR DROIDDECK_DIRECT_FORCE_NO_BC DirectStall; do
             grep -q -a "$v" "$so" || { echo "missing in the library: $v"; exit 1; }
           done
+      - name: The input, pacing and frame-log patches are in the tree and their switches in the library
+        # Lab 7 ran an engine without input_same_frame.py (the apply script skipped it when the file was missing) and nothing noticed; this is the check.
+        run: |
+          set -euo pipefail
+          G=$DIRECT_WORK/godot
+          grep -q 'input_same_frame.py' "$G/main/main.cpp"
+          grep -q 'input_same_frame.py' "$G/core/input/input.cpp"
+          grep -q 'direct_pacing_target.py' "$G/core/config/engine.cpp"
+          grep -q 'direct_pacing_env.py' "$G/servers/rendering/rendering_device.cpp"
+          grep -q 'direct_framelog.py' "$G/main/main.cpp"
+          so=$DIRECT_WORK/out/android-arm64/libgodot_android.so
+          for v in DROIDDECK_NATIVE_INPUT_FLUSH "input events delivered in their own frame" DROIDDECK_DIRECT_FPS_TARGET DROIDDECK_DIRECT_FPS_CLAMP \
+                   DROIDDECK_DIRECT_FRAMELOG DROIDDECK_DIRECT_SWAPPY DROIDDECK_DIRECT_PACER Java_com_droiddeck_launcher_direct_DirectPacingNative_nativeSetTarget \
+                   DROIDDECK_DIRECT_CTIME_FLOOR; do
+            grep -q -a -- "$v" "$so" || { echo "missing in the library: $v"; exit 1; }
+          done
       - name: Godot's Java half (aar)
         run: tools/direct/engine/build.sh aar
       - name: .NET kit (Mono for android-arm64, stock GodotSharp)
