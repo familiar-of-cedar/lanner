@@ -296,6 +296,6 @@ Local runs (this desktop): `tests/run.sh` 66 passed; `packing.sh` and `ifaces.sh
 
 - Nothing was run on the phone; section 3's callback is INFERRED until check 1.
 - Option A's batching (one round trip per `RunFrame`) and option D's proxy window are not built.
-- The same-frame patch is not merged into the Direct engine (an engine build; another squad's area).
+- The same-frame patch was not merged into the Direct engine by this branch; `direct/lab8` has it (docs/direct/lab8-build.md section 1.2).
 - `droiddeckctl` has no `direct-latency` subcommand; the bench script calls the agent provider itself.
 - The probe was compiled and its pure parts unit tested; the runner (PixelCopy, the broadcast) has not run anywhere.

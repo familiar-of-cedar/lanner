@@ -238,7 +238,7 @@ A bad value refuses the launch with the reason (`DirectPacingTest`). The engine 
 | frame log: rows in the bench's shape read by the bench's parser, the signal flush, cost | `test_framelog.py` (+ `framelog_test.cpp`) | same | passes here, 280 ns a frame |
 | report script | `test_framelog_report.py` | same | passes here |
 | the patches' anchors on Godot 4.5.1's own files, order with `direct_pacing_env.py`, drift refused | `test_pacing_patch.py` | same (fetches the pinned files) | passes here |
-| limiter override and the frame log in the real engine | the desktop build, a script that sets `Engine.max_fps`; CI repeats it on the bench (`BENCH_GAME_MAX_FPS`, four cases) | the engine workflow's `desktop` job | **VERIFIED here** on the local build, same patches; CI result in the table at the end |
+| limiter override and the frame log in the real engine | the desktop build, a script that sets `Engine.max_fps`; CI repeats it on the bench (`BENCH_GAME_MAX_FPS`, four cases) | the engine workflow's `desktop` job | **VERIFIED here** on the local build, same patches; CI result in section 11 (engine run 46458147413, `desktop` job green: the four `BENCH_GAME_MAX_FPS` cases pass) |
 | host: switches, profiles, governor, mode choice, launch environment | `DirectPacingTest` (15 tests) | CI `host` job; run here with JDK 17 + `ANDROID_HOME=~/Android/Sdk` | passes here |
 | host Kotlin against the aar (activity, JNI object) | `:app:compileDebugKotlin` with the real aar built here (fake kit folder with `GodotSharp.dll` and an empty jar) | CI `host` job; here | compiles here |
 | the Android engine library | `build.sh android-arm64` + `check_so.sh` (now also checks the two JNI exports and four strings) | CI `android` job; here | builds and passes `check_so` here |
@@ -304,4 +304,11 @@ Read per arm: the panel's active mode, the app's render rate or override, `frame
 
 ## 11. CI and runs
 
-(filled in at the end; see the branch's last commit)
+Branch `direct/pacing`, head `74cf1081b`.
+
+| workflow | run | result |
+|---|---|---|
+| Direct engine build | 46458147413 | **green**, all five jobs: save-file time regression; frame pacing arithmetic, frame log and patch anchors (`pacing-tests`); Android arm64 engine, aar and kit (with `check_so.sh`); host compile and unit tests (`DirectPacingTest` and the rest of `direct.*`); desktop (same patches on the desktop engine, the four limiter cases of section 8 and the frame log read back by `check_framelog_run.py`) |
+| Build APK (`direct_engine_run=46458147413`) | 46462793029 | **failed in an infrastructure step, not in this branch's code**: "Prepare verified components / Fetch the Debian image the preloads build in" got `toomanyrequests: Data limit exceeded` from `public.ecr.aws` five times; "Compile and test APK" then failed only because it requires that job. Every native-startup-gate job and the Python and native regression tests were green. The APK for these patches was built on `direct/lab8` instead (docs/direct/lab8-build.md lists the run) |
+
+The merged tree (this branch together with pad-steam, steam-leftovers and engine-mem) is `direct/lab8`; its runs are in `docs/direct/lab8-build.md`.
