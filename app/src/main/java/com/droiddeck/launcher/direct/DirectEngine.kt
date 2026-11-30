@@ -1,0 +1,136 @@
+package com.droiddeck.launcher.direct
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import com.droiddeck.launcher.R
+import com.droiddeck.launcher.runtime.LinuxRuntime
+import com.droiddeck.launcher.session.Experiments
+import com.droiddeck.launcher.session.SteamLibraries
+import java.io.File
+
+/**
+ * Lanner Direct (experiment [Experiments.DIRECT_ENGINE], off by default): a Godot C# game runs as an Android process of
+ * this app, on Lanner's Android build of the engine (tools/direct/engine), drawing to its own SurfaceView through the
+ * phone's Vulkan driver. No container, no Xwayland, no gamescope, no bridge socket for the game.
+ *
+ * This file is in every build and has no engine code in it: it works out where things are and whether Direct can
+ * start. The activity that hosts the engine (src/direct, [ACTIVITY]) is only compiled into builds that were given the
+ * engine library (`-PdirectEngineAar=...`, see docs/direct/engine-1.md); [present] says whether this build has it.
+ *
+ * Where the game's files are, seen from Android (same uid, plain files, no proot):
+ *
+ * | Guest path (inside the container)                                  | Android path                                    |
+ * |---|---|
+ * | `/root/.local/share/Steam/steamapps/common/<installdir>/<Game>.pck` | `<files>/linuxfs/root/.local/share/Steam/...`   |
+ * | the assemblies in `.../<installdir>/data_<asm>_windows_x86_64` | the same folder                                 |
+ * | `/mnt/droiddeck-lib/<id>/steamapps/common/...` (added libraries)    | the library's own host path ([SteamLibraries])  |
+ * | `/root/.local/share/SlayTheSpire2/` (the container engine's user://) | `<files>/linuxfs/root/.local/share/SlayTheSpire2` |
+ *
+ * `<files>` is `Context.getFilesDir()`. Direct's own files live in `<files>/direct/`: `kit/` (runtime and framework,
+ * unpacked from the APK), `launch/<appid>/dotnet/` (what the runtime loads, rebuilt when an input changes),
+ * `aot/<appid>/` (ahead-of-time images, squad D2), `native/<appid>/` (libsteam_api64.so shim, squad D3), `logs/`.
+ */
+object DirectEngine {
+    const val ACTIVITY = "com.droiddeck.launcher.direct.DirectEngineActivity"
+    const val EXTRA_APP_ID = "direct_app_id"
+    /** Extra engine arguments, appended after ours (for the lab: `--es direct_args "--max-fps 60"`). */
+    const val EXTRA_ARGS = "direct_args"
+    /** Extra environment for this launch, `K=V` separated by newlines or `;` (DROIDDECK_NATIVE_*, DROIDDECK_DIRECT_*). */
+    const val EXTRA_ENV = "direct_env"
+    const val STS2 = "2868840"
+    const val GUEST_HOME = "root"
+    const val STEAM_SHIM = "libsteam_api64.so"
+
+    class Game(val appId: String, val installDir: File, val pack: File, val assembly: String, val data: File)
+
+    class Paths(val files: File, val appId: String) {
+        val rootfs = File(files, LinuxRuntime.DIR)
+        val work = File(files, "direct")
+        val kit = File(work, "kit")
+        val dotnet = File(work, "launch/$appId/dotnet")
+        val aot = File(work, "aot/$appId")
+        val native = File(work, "native/$appId")
+        val logs = File(work, "logs")
+        val cache = File(work, "cache/$appId")
+        val guestHome = File(rootfs, GUEST_HOME)
+        val primaryLibrary = File(guestHome, ".local/share/Steam")
+    }
+
+    sealed class Plan {
+        class Ready(val game: Game, val paths: Paths, val userDir: File, val shim: File?) : Plan()
+        class Unavailable(val reason: String) : Plan()
+    }
+
+    /** This build carries the engine library and the host activity. */
+    fun present(context: Context): Boolean = context.resources.getBoolean(R.bool.direct_engine_present)
+
+    fun on(context: Context): Boolean = Experiments.on(context, Experiments.DIRECT_ENGINE)
+
+    /** `"installdir" "<name>"` from Steam's appmanifest; the folder under steamapps/common. */
+    internal fun installDir(manifest: String): String? =
+        Regex("\"installdir\"\\s+\"([^\"]+)\"").find(manifest)?.groupValues?.get(1)
+
+    /** The game in one Steam library folder, or null. Needs the pack and one managed data folder beside it. */
+    internal fun findGame(library: File, appId: String): Game? {
+        val manifest = File(library, "steamapps/appmanifest_$appId.acf").takeIf { it.isFile } ?: return null
+        val name = installDir(runCatching { manifest.readText() }.getOrDefault("")) ?: return null
+        val dir = File(library, "steamapps/common/$name")
+        val pack = dir.listFiles { f -> f.isFile && f.name.endsWith(".pck", ignoreCase = true) }.orEmpty()
+            .maxByOrNull { it.length() } ?: return null
+        val (assembly, data) = DirectCompose.dataDir(dir) ?: return null
+        return Game(appId, dir, pack, assembly, data)
+    }
+
+    /**
+     * user:// for a game: the folder the container engine already uses, so saves, settings and the pipeline cache are
+     * the same files on both paths. Godot on Linux puts a project with a custom user folder at
+     * `$XDG_DATA_HOME/<custom_user_dir_name>`; Slay the Spire 2's is `SlayTheSpire2` (docs/research/mali-10a-native-1.md).
+     */
+    internal fun userDir(paths: Paths, appId: String): File? = when (appId) {
+        STS2 -> File(paths.guestHome, ".local/share/SlayTheSpire2")
+        else -> null
+    }
+
+    fun plan(context: Context, appId: String, libraries: List<File>? = null): Plan {
+        val paths = Paths(context.filesDir, appId)
+        val user = userDir(paths, appId) ?: return Plan.Unavailable("Direct has no user folder mapping for app $appId")
+        val all = libraries ?: (listOf(paths.primaryLibrary) + runCatching { SteamLibraries.list(context).map { it.host } }.getOrDefault(emptyList()))
+        val game = all.firstNotNullOfOrNull { findGame(it, appId) }
+            ?: return Plan.Unavailable("app $appId is not installed in ${all.joinToString { it.path }}")
+        val shim = File(paths.native, STEAM_SHIM).takeIf { it.isFile }
+        return Plan.Ready(game, paths, user, shim)
+    }
+
+    /**
+     * The engine's command line. `--main-pack` is an absolute path: the engine reads it with plain system calls
+     * (DROIDDECK_DIRECT=1, tools/direct/engine/patches/android_direct_files.py).
+     */
+    fun commandLine(plan: Plan.Ready, extra: List<String> = emptyList()): List<String> =
+        listOf("--main-pack", plan.game.pack.absolutePath, "--rendering-driver", "vulkan", "--print-fps") + extra
+
+    /** Process environment the engine reads at start; set before the engine library is initialised. */
+    fun environment(plan: Plan.Ready, extra: Map<String, String> = emptyMap()): Map<String, String> = linkedMapOf(
+        "DROIDDECK_DIRECT" to "1",
+        "DROIDDECK_DIRECT_DOTNET_DIR" to plan.paths.dotnet.absolutePath,
+        "DROIDDECK_DIRECT_USER_DIR" to plan.userDir.absolutePath,
+        "DROIDDECK_DIRECT_CACHE_DIR" to plan.paths.cache.absolutePath,
+        // The same choices the container engine runs with: the game is 2D, Forward+ only costs start-up time.
+        "DROIDDECK_NATIVE_RENDERING_METHOD" to "mobile",
+        "DROIDDECK_NATIVE_LOG_TIME" to "1",
+        "SteamAppId" to plan.game.appId,
+        "SteamGameId" to plan.game.appId,
+    ) + extra
+
+    internal fun parseEnv(text: String?): Map<String, String> = text.orEmpty().split('\n', ';').mapNotNull { line ->
+        val eq = line.indexOf('=')
+        if (eq <= 0) null else line.substring(0, eq).trim() to line.substring(eq + 1).trim()
+    }.toMap()
+
+    /** The intent that starts the host activity, or null when this build has no engine or the switch is off. */
+    fun launchIntent(context: Context, appId: String): Intent? {
+        if (!present(context) || !on(context)) return null
+        return Intent().setComponent(ComponentName(context.packageName, ACTIVITY)).putExtra(EXTRA_APP_ID, appId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+}

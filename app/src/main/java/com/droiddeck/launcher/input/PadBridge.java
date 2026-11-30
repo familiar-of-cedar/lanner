@@ -123,6 +123,17 @@ public final class PadBridge {
                 ? slotJoyCons.get(slot * 2 + side) : NO_CONTROLLER;
     }
 
+    /** Lanner Direct: takes the merged pad state in place of the fake-input ring, which only a guest reads. */
+    public interface PadSink {
+        void onPad(PadState state);
+    }
+
+    private volatile PadSink padSink;
+
+    public void setPadSink(PadSink sink) {
+        padSink = sink;
+    }
+
     public PadBridge(File fakeInputDir) {
         this.fakeInputDir = fakeInputDir;
         writer = new FakeInputWriter(fakeInputDir.getAbsolutePath(), 0);
@@ -1048,6 +1059,11 @@ public final class PadBridge {
                 combinedState.merge(touch);
             }
             output = combinedState;
+        }
+        PadSink sink = padSink;
+        if (sink != null) {
+            sink.onPad(output);
+            return;
         }
         boolean guide = systemGuidePressed || qamChordActive || guideTapPressed;
         boolean routedQam = output.isDown(PadState.QAM);

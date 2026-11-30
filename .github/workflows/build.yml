@@ -26,6 +26,10 @@ on:
         description: Rebuild preloads instead of reusing the approved binary snapshot
         type: boolean
         default: false
+      direct_engine_run:
+        description: Lanner Direct only. Run id of a "Direct engine build" whose engine and kit go into this APK (empty = a normal APK)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -555,6 +559,15 @@ jobs:
           done
           python3 -c 'import runpy, sys; c = runpy.run_path(sys.argv[1])["COMPONENT"]; assert c["tag"] == sys.argv[2], c; print("embedding", c["tag"])' \
             tools/linuxfs/overlay/usr/local/bin/droiddeck-native-godot "${{ needs.engine.outputs.tag }}"
+      - name: Fetch the Direct engine build (only when a run id was given)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.direct_engine_run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: direct-engine-android-arm64
+          path: ${{ runner.temp }}/direct-engine
+          run-id: ${{ inputs.direct_engine_run }}
+          github-token: ${{ github.token }}
+
       - name: Build
         id: build
         env:
@@ -564,7 +577,13 @@ jobs:
           set -o pipefail
           python3 tools/powervr/fetch.py
           python3 tools/release/runtime_inputs.py record
-          ./gradlew assembleRelease --console=plain -PndkVersion="$NDK_VERSION" 2>&1 | tee /tmp/build.log
+          direct=()
+          if [ -f "$RUNNER_TEMP/direct-engine/godot-lib.template_release.aar" ]; then
+            ( cd "$RUNNER_TEMP/direct-engine" && sha256sum -c SHA256SUMS && mkdir -p kit && tar -xf kit.tar -C kit )
+            direct=(-PdirectEngineAar="$RUNNER_TEMP/direct-engine/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/direct-engine/kit")
+            echo "Direct engine included: $(cat "$RUNNER_TEMP/direct-engine/VERSION")"
+          fi
+          ./gradlew assembleRelease --console=plain -PndkVersion="$NDK_VERSION" "${direct[@]}" 2>&1 | tee /tmp/build.log
           python3 tools/release/check_session_assets.py app/build/outputs/apk/release/app-release.apk
           python3 tools/release/runtime_inputs.py apk app/build/outputs/apk/release/app-release.apk
 

@@ -92,6 +92,19 @@ def addonPacks = ['proot', 'directaudio', 'powervr'].collectEntries { name ->
     }
     [(name): [sha256: digest.digest().encodeHex().toString(), size: pack.length()]]
 }
+// Lanner Direct (docs/direct/engine-1.md): the Android engine library and its .NET kit are built outside this
+// build (tools/direct/engine) and handed in with -PdirectEngineAar=<godot-lib aar> -PdirectKitDir=<kit folder>.
+// Without them nothing below adds anything, and the Direct activities stay disabled in the manifest.
+def directEngineAar = project.findProperty('directEngineAar')?.toString()
+def directKitDir = project.findProperty('directKitDir')?.toString()
+def directEngine = directEngineAar != null && directKitDir != null
+if (directEngine) {
+    if (!file(directEngineAar).isFile()) throw new GradleException("directEngineAar ${directEngineAar} is not a file")
+    if (!file("${directKitDir}/GodotSharp.dll").isFile()) throw new GradleException("directKitDir ${directKitDir} has no GodotSharp.dll")
+    // The engine is built with NDK 28 and uses the app's libc++_shared.so, which must not be older than that.
+    def appNdkMajor = ((project.findProperty('ndkVersion') ?: '27.3.13750724').toString().tokenize('.')[0]) as int
+    if (appNdkMajor < 28) throw new GradleException("a Direct build needs -PndkVersion=28.1.13356709 or newer (got NDK ${appNdkMajor})")
+}
 android {
     namespace 'com.droiddeck.launcher'
     compileSdk 34
@@ -114,6 +127,7 @@ android {
         buildConfigField "long", "COMMIT_TIME", "${commitTime}L * 1000L"
         // Read back from a downloaded APK by the self-updater; the prefixes keep aapt from storing them as numbers.
         manifestPlaceholders = [kestrelCommit: "sha:${sourceCommit}".toString(), kestrelCommitTime: "t:${commitTime}".toString()]
+        resValue 'bool', 'direct_engine_present', directEngine ? 'true' : 'false'
         buildConfigField "String", "SGDB_API_KEY", "\"${System.getenv("SGDB_API_KEY") ?: project.findProperty("sgdbApiKey") ?: ""}\""
         addonPacks.each { name, pack ->
             buildConfigField "String", "PACK_${name.toUpperCase()}_SHA256", "\"${pack.sha256}\""
@@ -320,7 +334,27 @@ def buildVkBridgeServer = tasks.register('buildVkBridgeServer', Exec) {
 android.sourceSets.main.jniLibs.srcDir(vkbridgeJniLibsDir)
 tasks.named('preBuild').configure { dependsOn(buildVkBridgeServer) }
 
+if (directEngine) {
+    android.sourceSets.main.java.srcDir 'src/direct/java'
+    def directKitZip = tasks.register('directKitZip', Zip) {
+        from(directKitDir) { exclude 'kit.json', '*.jar', '*.dex', '*.a', '*.pdb' }
+        archiveFileName = 'kit.zip'
+        destinationDirectory = layout.buildDirectory.dir('directAssets/direct')
+        entryCompression = ZipEntryCompression.STORED
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
+    android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('directAssets'))
+    tasks.named('preBuild').configure { dependsOn(directKitZip) }
+}
+
 dependencies {
+    if (directEngine) {
+        implementation files(directEngineAar)
+        implementation 'androidx.fragment:fragment:1.8.6'
+        // The Java half of .NET's Android crypto library (the runtime's own jar, from the kit).
+        implementation files("${directKitDir}/libSystem.Security.Cryptography.Native.Android.jar")
+    }
     implementation 'com.github.luben:zstd-jni:1.5.7-4@aar'
     implementation 'org.apache.commons:commons-compress:1.27.1'
     implementation 'org.tukaani:xz:1.10'

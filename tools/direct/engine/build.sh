@@ -110,6 +110,9 @@ case "$TARGET" in
       -x :lib:compileGodotNativeLibsTemplateReleaseArm64 -Pperform_signing=false
     O=$W/out/aar; mkdir -p "$O"
     command cp -f lib/build/outputs/aar/godot-lib.template_release.aar "$O/godot-lib.template_release.aar"
+    # The host app links its own libc++_shared.so (ANDROID_STL=c++_shared) and an APK holds one file of that name.
+    # The app's must be from this NDK or a newer one; app/build.gradle checks that.
+    zip -q -d "$O/godot-lib.template_release.aar" 'jni/*/libc++_shared.so'
     ( cd "$O" && sha256sum godot-lib.template_release.aar > SHA256SUMS )
     echo "$O/godot-lib.template_release.aar"
     ;;

@@ -2174,6 +2174,7 @@
     <string name="exp_godot_verbose">Godot games: log every file the game loads, to see which fonts and textures it uses</string>
     <string name="exp_godot_render_thread">Godot games: draw on a separate render thread, so the graphics driver\'s work leaves the game\'s main thread</string>
     <string name="exp_bridge_default">Mali: use the Mali bridge (the phone\'s own driver) unless a route was set by hand; the open driver pair is its fallback</string>
+    <string name="exp_direct_engine">Slay the Spire 2: run as an Android app process on Lanner\'s Android engine, drawing straight to the screen (Lanner Direct; only in builds that include the engine; Proton and the ARM engine stay available)</string>
     <string name="exp_present_dmabuf">Mali (open driver): games hand finished frames to the compositor directly, without a copy through the CPU in every frame</string>
     <string name="exp_pe_align">Memory: run games from a copy of the .exe that Wine maps instead of copying (uses disk space)</string>
     <string name="exp_fex_cache_keep">Startup: keep FEX\'s translated code when switching FEX builds</string>

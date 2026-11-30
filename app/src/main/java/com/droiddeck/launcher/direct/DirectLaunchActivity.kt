@@ -1,0 +1,111 @@
+package com.droiddeck.launcher.direct
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Intent
+import android.os.Bundle
+import android.util.Log
+import android.view.Gravity
+import android.widget.TextView
+import java.io.File
+import java.util.zip.ZipInputStream
+
+/**
+ * The way into Lanner Direct: checks the experiment switch, finds the game, unpacks the kit, builds the launch folder
+ * and then starts the engine's own activity in its own process. Runs in the app's main process and has no engine code.
+ *
+ * Exported for the lab behind `android.permission.DUMP` (the ADB shell has it, other apps do not), as
+ * AgentStartActivity is:
+ *
+ *     adb shell am start -n <package>/com.droiddeck.launcher.direct.DirectLaunchActivity \
+ *         --es direct_app_id 2868840 --es direct_args "--max-fps 60" --es direct_env "DROIDDECK_DIRECT_SWAPPY=0"
+ *
+ * It refuses, with the reason on screen and in the log, when the switch is off, the build has no engine, the game is
+ * not installed, or no Steamworks shim has been installed for it (the game cannot start without Steam, and Direct
+ * never stands in for it; `--ez direct_allow_no_steam true` starts anyway, to look at the game's own Steam error
+ * dialog during bring-up).
+ */
+class DirectLaunchActivity : Activity() {
+    private lateinit var status: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        status = TextView(this).apply { gravity = Gravity.CENTER; setPadding(48, 48, 48, 48) }
+        setContentView(status)
+        val appId = intent.getStringExtra(DirectEngine.EXTRA_APP_ID) ?: DirectEngine.STS2
+        if (!DirectEngine.present(this)) return refuse("This build of Lanner does not include the Direct engine.")
+        if (!DirectEngine.on(this)) return refuse("The direct-engine experiment is off (Settings, Advanced, Experiments).")
+        val plan = DirectEngine.plan(this, appId)
+        if (plan is DirectEngine.Plan.Unavailable) return refuse(plan.reason)
+        plan as DirectEngine.Plan.Ready
+        if (plan.shim == null && !intent.getBooleanExtra(EXTRA_ALLOW_NO_STEAM, false)) {
+            return refuse("No Steamworks shim at ${File(plan.paths.native, DirectEngine.STEAM_SHIM)}. The game needs Steam to start.")
+        }
+        status.text = "Lanner Direct: preparing ${plan.game.installDir.name}"
+        Thread({ prepare(plan) }, "direct-prepare").start()
+    }
+
+    private fun refuse(reason: String) {
+        Log.w(TAG, "not started: $reason")
+        status.text = "Lanner Direct did not start.\n\n$reason"
+    }
+
+    private fun prepare(plan: DirectEngine.Plan.Ready) {
+        try {
+            val started = System.nanoTime()
+            unpackKit(plan.paths.kit)
+            for (dir in listOf(plan.paths.logs, plan.paths.cache, plan.userDir)) dir.mkdirs()
+            val natives = plan.paths.native.listFiles { f -> f.isFile && f.name.endsWith(".so") }.orEmpty().map { it to it.name }
+            val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
+                aot = plan.paths.aot.takeIf { it.isDirectory }, natives = natives)
+            Log.i(TAG, "launch folder: ${report.line()} in ${(System.nanoTime() - started) / 1_000_000} ms")
+            val extraArgs = intent.getStringExtra(DirectEngine.EXTRA_ARGS).orEmpty().split(' ').filter { it.isNotBlank() }
+            val log = File(plan.paths.logs, "godot.log")
+            val args = DirectEngine.commandLine(plan, listOf("--log-file", log.absolutePath) + extraArgs)
+            val env = DirectEngine.environment(plan, DirectEngine.parseEnv(intent.getStringExtra(DirectEngine.EXTRA_ENV)))
+            Log.i(TAG, "engine arguments: ${args.size}; environment: ${env.keys.joinToString(" ")}; user folder ${plan.userDir}")
+            val engine = Intent().setComponent(ComponentName(packageName, DirectEngine.ACTIVITY))
+                .putExtra(EXTRA_COMMAND_LINE_PARAMS, args.toTypedArray())
+                .putExtra(EXTRA_ENVIRONMENT, env.map { "${it.key}=${it.value}" }.toTypedArray())
+                .putExtra(EXTRA_DOTNET_DIR, plan.paths.dotnet.absolutePath)
+                .putExtra(DirectEngine.EXTRA_APP_ID, plan.game.appId)
+                .putExtra(EXTRA_ON_SCREEN_PAD, intent.getBooleanExtra(EXTRA_ON_SCREEN_PAD, true))
+            runOnUiThread { startActivity(engine); finish() }
+        } catch (e: Exception) {
+            Log.e(TAG, "could not prepare the launch", e)
+            runOnUiThread { refuse(e.message ?: e.toString()) }
+        }
+    }
+
+    /** The kit travels in the APK as one stored zip; it is unpacked once per installed build. */
+    private fun unpackKit(kit: File) {
+        val stamp = File(kit, ".unpacked")
+        val mark = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
+        if (stamp.isFile && stamp.readText() == mark) return
+        kit.deleteRecursively()
+        if (!kit.mkdirs()) throw IllegalStateException("cannot create $kit")
+        var count = 0
+        ZipInputStream(assets.open(KIT_ASSET).buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = File(entry.name).name
+                if (entry.isDirectory || name.isEmpty()) continue
+                File(kit, name).outputStream().use { zip.copyTo(it) }
+                count++
+            }
+        }
+        stamp.writeText(mark)
+        Log.i(TAG, "kit unpacked: $count files")
+    }
+
+    companion object {
+        private const val TAG = "DirectLaunch"
+        const val KIT_ASSET = "direct/kit.zip"
+        const val EXTRA_ALLOW_NO_STEAM = "direct_allow_no_steam"
+        /** GodotActivity.EXTRA_COMMAND_LINE_PARAMS; spelled out so this file needs no engine classes. */
+        const val EXTRA_COMMAND_LINE_PARAMS = "command_line_params"
+        const val EXTRA_ENVIRONMENT = "direct_environment"
+        const val EXTRA_DOTNET_DIR = "direct_dotnet_dir"
+        const val EXTRA_ON_SCREEN_PAD = "direct_on_screen_pad"
+    }
+}

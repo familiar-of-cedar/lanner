@@ -1,0 +1,160 @@
+name: Direct engine build (Godot 4.5.1 for Android arm64, with our patches and compat modules)
+
+# Lanner Direct (docs/direct/engine-1.md): the engine as an Android library, its Java half as an aar and the .NET
+# kit, built by tools/direct/engine. One artifact, direct-engine-android-arm64, which "Build APK" takes when it is
+# dispatched with this run's id. No game files, no Steam library, no Spine or FMOD code.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['direct/**']
+    paths:
+      - 'tools/direct/engine/**'
+      - 'tools/native-engine/modules/**'
+      - 'tools/native-engine/patches/**'
+      - 'tools/native-engine/bench/**'
+      - 'app/src/direct/**'
+      - 'app/src/main/java/com/droiddeck/launcher/direct/**'
+      - 'app/src/test/java/com/droiddeck/launcher/direct/**'
+      - 'app/build.gradle'
+      - '.github/workflows/direct-engine-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: direct-engine-${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  DIRECT_WORK: /home/runner/direct-work
+  DIRECT_JOBS: 4
+  NDK_VERSION: 28.1.13356709
+  GODOT_VER: 4.5.1-stable
+  GODOT_URL: https://github.com/godotengine/godot-builds/releases/download/4.5.1-stable
+
+jobs:
+  android:
+    name: Android arm64 engine, aar and kit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Build tools
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --break-system-packages scons
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-35" > /dev/null
+          scons --version | head -1
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.DIRECT_WORK }}/scons-cache
+          key: direct-scons-android-arm64-${{ hashFiles('tools/direct/engine/**', 'tools/native-engine/modules/**', 'tools/native-engine/patches/**') }}
+          restore-keys: direct-scons-android-arm64-
+      - name: Engine library (libgodot_android.so)
+        run: tools/direct/engine/build.sh android-arm64
+      - name: Godot's Java half (aar)
+        run: tools/direct/engine/build.sh aar
+      - name: .NET kit (Mono for android-arm64, stock GodotSharp)
+        run: tools/direct/engine/build_kit.sh android-arm64
+      - name: Pack the artifact
+        run: |
+          set -euo pipefail
+          A=$RUNNER_TEMP/artifact && mkdir -p "$A"
+          cp "$DIRECT_WORK/out/android-arm64/libgodot_android.so" "$DIRECT_WORK/out/android-arm64/godot.syms" "$A/"
+          cp "$DIRECT_WORK/out/aar/godot-lib.template_release.aar" "$A/"
+          tar -cf "$A/kit.tar" -C "$DIRECT_WORK/out/kit-android-arm64-mono" .
+          cp "$DIRECT_WORK/out/kit-android-arm64-mono/kit.json" "$A/kit.json"
+          echo "$GITHUB_SHA" > "$A/VERSION"
+          ( cd "$A" && sha256sum libgodot_android.so godot-lib.template_release.aar kit.tar kit.json VERSION > SHA256SUMS && cat SHA256SUMS && ls -la )
+          ! unzip -l "$A/godot-lib.template_release.aar" | grep -q 'libc++_shared.so'
+          ! tar -tf "$A/kit.tar" | grep -i 'steam'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: direct-engine-android-arm64
+          path: ${{ runner.temp }}/artifact/
+          retention-days: 30
+      - name: The host compiles against this aar, and its unit tests pass
+        env:
+          GITHUB_ACTIONS: 'false'  # app/build.gradle wants the add-on packs in a CI build; this job only compiles
+        run: |
+          set -euo pipefail
+          git submodule update --init external/MaliBridge
+          mkdir -p "$RUNNER_TEMP/kit" && tar -xf "$RUNNER_TEMP/artifact/kit.tar" -C "$RUNNER_TEMP/kit"
+          ./gradlew --no-daemon --console=plain :app:compileDebugKotlin :app:processDebugMainManifest \
+            -PdirectEngineAar="$RUNNER_TEMP/artifact/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/kit" \
+            -PndkVersion="$NDK_VERSION" 2>&1 | tail -15
+          M=$(find app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*' | head -1)
+          grep -q 'com.droiddeck.launcher.direct.DirectEngineActivity' "$M"
+          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests 'com.droiddeck.launcher.direct.*' \
+            --tests 'com.droiddeck.launcher.session.ExperimentsTest' 2>&1 | tail -15
+
+  desktop:
+    name: Same source and patches on desktop; a C# game runs from the Direct folder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Build deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential pkg-config lld libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev \
+            libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev
+          python3 -m pip install --user --break-system-packages scons
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.DIRECT_WORK }}/scons-cache
+          key: direct-scons-linux-x86_64-${{ hashFiles('tools/direct/engine/**', 'tools/native-engine/modules/**', 'tools/native-engine/patches/**') }}
+          restore-keys: direct-scons-linux-x86_64-
+      - name: Engine (linux-x86_64 template with the Direct patches)
+        run: tools/direct/engine/build.sh linux-x86_64
+      - name: .NET kit (CoreCLR for linux-x64, stock GodotSharp)
+        run: DIRECT_KIT_CORECLR=1 tools/direct/engine/build_kit.sh linux-x64
+      - name: Export the bench (a public C# test project) with the official editor
+        working-directory: tools/native-engine/bench
+        run: |
+          set -euo pipefail
+          export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+          mkdir -p ~/godot && ( cd ~/godot
+            curl -fsSL -o ed.zip "$GODOT_URL/Godot_v${GODOT_VER}_mono_linux_x86_64.zip" && unzip -q ed.zip
+            curl -fsSL -o t.tpz "$GODOT_URL/Godot_v${GODOT_VER}_mono_export_templates.tpz"
+            T=~/.local/share/godot/export_templates/4.5.1.stable.mono
+            mkdir -p "$T" && unzip -q t.tpz -d tt && mv tt/templates/* "$T"/ )
+          ED=$(find ~/godot -name 'Godot_v*_mono_linux.x86_64' -type f | head -1); chmod +x "$ED"
+          timeout 600 dotnet build NativeBench.csproj -c ExportRelease 2>&1 | tail -3
+          timeout 300 "$ED" --headless --path . --import > /dev/null 2>&1 || true
+          mkdir -p out/windows
+          timeout 900 "$ED" --headless --path . --export-release windows out/windows/NativeBench.exe > export.log 2>&1 || echo "export exit $?"
+          test -d out/windows/data_NativeBench_windows_x86_64 || { tail -40 export.log; exit 1; }
+      - name: Run its Windows export from a composed Direct folder (no hostfxr, runtime started with the assembly list)
+        working-directory: tools/native-engine/bench
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/tools/direct/engine/compose.py" --game-dir out/windows \
+            --kit "$DIRECT_WORK/out/kit-linux-x64-coreclr" --out "$RUNNER_TEMP/dotnet" --machine x64
+          set +e
+          DROIDDECK_DIRECT_DOTNET_DIR="$RUNNER_TEMP/dotnet" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 timeout 300 \
+            "$DIRECT_WORK/out/linux-x86_64/godot" --main-pack "$PWD/out/windows/NativeBench.pck" --headless --verbose > run.log 2>&1
+          echo "exit $?"
+          set -e
+          grep -E "direct:|native_compat: module|BENCH|ERROR|\.NET" run.log | head -40
+          grep -q "native_compat: module loaded" run.log
+          grep -q "direct: .NET assemblies from" run.log
+          grep -q "direct: .NET runtime .*libcoreclr.so (CoreCLR)" run.log
+          grep -q "direct: starting the runtime with [0-9]* assemblies" run.log
+          grep -q "BENCH" run.log

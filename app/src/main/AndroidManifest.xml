@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -133,6 +134,32 @@
             android:taskAffinity="${applicationId}.agent"
             android:permission="android.permission.DUMP"
             android:theme="@style/SessionTheme" />
+
+        <!-- Lanner Direct (docs/direct/engine-1.md). Both are off unless the build was given the engine library. -->
+        <activity
+            android:name=".direct.DirectLaunchActivity"
+            android:enabled="@bool/direct_engine_present"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="${applicationId}.direct"
+            android:permission="android.permission.DUMP"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/SessionTheme" />
+
+        <activity
+            android:name=".direct.DirectEngineActivity"
+            android:enabled="@bool/direct_engine_present"
+            android:exported="false"
+            android:process=":direct"
+            android:launchMode="singleInstance"
+            android:taskAffinity="${applicationId}.direct"
+            android:theme="@style/SessionTheme"
+            android:preferMinimalPostProcessing="true"
+            android:screenOrientation="sensorLandscape"
+            android:resizeableActivity="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            tools:ignore="MissingClass" />
 
         <activity
             android:name=".SessionActivity"
