@@ -33,3 +33,5 @@ Confusion, tool friction and places where the work fought the architecture, as t
   (`hasReadColorBufferDma` assertion). `-read-only=false` is not an emulator option (cost one boot). About 30
   minutes spent for no emulator proof.
 - `adb push -L` does not exist; compose's output is plain files/hard links, so a plain push works.
+- CI: `yes | sdkmanager ...` under `set -o pipefail` fails the step when sdkmanager stops reading ("yes: Broken
+  pipe"); the first Direct engine run (46352287985) died there after 34 s. Wrapped in a subshell without pipefail.

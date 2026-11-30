@@ -53,7 +53,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install --user --break-system-packages scons
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-35" > /dev/null
+          # sdkmanager stops reading the licence answers early; with pipefail `yes` would then fail the step.
+          ( set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-35" > /dev/null )
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
           scons --version | head -1
       - uses: actions/cache@v4
         with:
