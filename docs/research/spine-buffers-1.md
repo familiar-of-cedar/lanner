@@ -209,7 +209,16 @@ lines. In short:
   late step logged about 28 to 35 s after the first frame, MemAvailable in the fight window back toward 1.3 to 1.6 GB,
   no frame over 150 ms and no extra frames over 50 ms around the step, no `memory.lmk_risk`.
 
-## 4. Not done
+## 4. Builds
+
+Branch `perf/spine-buffers`. Engine build (arm64 mono, `native-engine-build.yml`, `workflow_dispatch`, not published): run
+46354554585, green, from `03a02fa5e` (no engine patch changed after it), including the lavapipe batch gates and the
+startup gate; artifact `native-engine-component`, whose `./godot` is the aarch64 binary containing the pool (the string
+`DROIDDECK_NATIVE_CANVAS_POLY_POOL` is in it). Build APK: run 46354907396 on `a4303811f`, green after one `--failed`
+re-run for the ECR `toomanyrequests` pull. The first engine run (46353372427) was cancelled by me after a later commit
+changed the patch; its first Build APK was superseded by a push. Lab request: issue 20.
+
+## 5. Not done
 
 - Everything that needs the phone (all of section 3).
 - A Polygon2D (mesh-path) equivalent; the swap-headroom pre-check; trimming chunks when the pool shrinks.
