@@ -255,3 +255,18 @@ Confusion, tool friction and places where the work fought the architecture, as t
   should fail the build when missing.
 - **The Direct bench cannot use `droiddeckctl latency`** and `droiddeckctl` on `test/lab-7` is older than on `direct/lab7`, so the bench
   script calls the agent provider itself instead of growing a subcommand on two branches.
+
+## Direct D3 leftovers (steam-4, branch direct/steam-leftovers)
+
+- **A fix that is consistent with its own check can still be wrong about the world.** Steam-3 fixed the client object by handing the game "the library's own `SteamClient()`" and its
+  check agreed, because the check read the version from the header and the test double's `SteamClient()` had no vtable. Lab 7's three surviving log lines (Music/UGC, HTMLSurface/AppList,
+  Parties/Video) were the whole evidence, and they fit a SteamClient017 layout slot for slot. Reading the real library settled it in minutes: a fake `steamclient.so` that logs
+  `CreateInterface` strings (`SteamClient017`, then `SteamClient023`) and a fake client whose slot N returns N, both runnable with no Steam. Should have been the first test written in steam-3.
+- **Valve's flat `GetISteam*` functions are thunks** (`jmp *offset(%rax)`): their slot can be read by calling them with a fake object, on any architecture, without disassembling anything.
+- **`STEAM_PRIVATE_API` slots are in the vtable but hide in a header that is read line by line**: counting `virtual` lines in `isteamclient.h` happens to be right (the private ones sit on their own lines), but it is luck, now pinned by the real-library check.
+- **A test that reaps a daemon itself proves nothing about a parent that does not.** The old `--detach` test made the suite a subreaper and waited for the supervisor, which is exactly what the guest agent does not do. The zombie was
+  invisible in CI for two labs. The suite now asserts the leftover instead.
+- **The guest agent is a subreaper on purpose** (`tools/linuxfs/preload/subreaper.c`), so any double-forking helper started through `droiddeckctl guest` is adopted by a process that never waits. Its fix is in the agent, not in the helpers.
+- **The PiP window is Lanner's own session, not Steam**; the lab logcat line `wm_pause_activity ... auto-pip` and `isAutoPipEnabled=true` say so. It looked like a Steam notification because Big Picture is what it shows.
+- **zsh noclobber bit again**: `> file` over an existing result file silently kept the stale one, and a test run appeared to repeat an old failure. Use `>|` for re-run output.
+- **`git stash` (bare) was used once** to compare against the base for a test count and popped at once; no loss, but the standing rule is a worktree.

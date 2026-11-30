@@ -50,6 +50,8 @@ GameSearch and MusicRemote do not exist in 1.65; the bridge hands out a placehol
 the check then fail (it does).
 
 ### 1.3 Could the game hit a wrong slot? Yes, one level up (VERIFIED: the header layouts, four lab log lines and the tests; INFERRED: which method each of the three silent cases ran)
+
+> **Correction (steam-4, lab 7):** the fix described at the end of this section handed the game the library's own `SteamClient()`; that object is a `SteamClient017`, not the 023 the flat functions are laid out for, and three of the log lines survived. The proxy now creates `SteamClient023` itself: see steam-4.md section 1. The slot analysis of the 021 object below stands.
 The interface *versions* are covered. The *client object* was not: the game creates `SteamClient021`, but the library's flat
 `SteamAPI_ISteamClient_GetISteam*` functions call through the vtable of `SteamClient023`, and 023 has two slots fewer after
 `GetISteamScreenshots` (`GetISteamGameSearch` and `GetISteamMusicRemote` are gone). The check computes the slot of every

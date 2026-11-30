@@ -173,8 +173,8 @@ class AgentTest(unittest.TestCase):
     def tag(self, wins, arch="arm64"):
         snap = {"displays": {":0": [], ":1": wins}}
         with patch.dict(os.environ, {"DISPLAY": ":0", "BL_STEAM_CLIENT_ARCH": arch}), \
-                patch.object(agent.subprocess, "run") as run, patch.object(agent, "log"):
-            run.return_value.returncode = 0
+                patch.object(agent, "spawn") as run, patch.object(agent, "log"):
+            run.return_value.wait.return_value = 0
             tagged = agent.tag_game_windows(snap, proc=self.dir / "proc")
         return tagged, [call.args[0][-1] for call in run.call_args_list]
 
@@ -212,6 +212,48 @@ class AgentTest(unittest.TestCase):
         big = self.ask({"kind": "exec", "argv": ["sh", "-c", "head -c 300000 /dev/zero"]})
         self.assertTrue(big["stdout"]["truncated"])
         self.assertEqual(agent.OUTPUT_CAP, len(big["stdout"]["text"]))
+
+    def test_adopted_orphans_are_reaped_and_own_children_are_not(self):
+        # the agent is a child subreaper (tools/linuxfs/preload/subreaper.c): a daemon that double-forks away is adopted by it
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)
+        daemonise = ("import os, sys, time\n"
+                     "if os.fork() == 0:\n"
+                     "    time.sleep(0.4)\n"
+                     "    os._exit(0)\n"
+                     "print(os.getpid(), flush=True)\n"
+                     "os._exit(0)\n")
+        front = agent.spawn([sys.executable, "-c", daemonise], stdout=subprocess.PIPE)
+        orphan = None
+        try:
+            front.wait(timeout=5)
+            # the front's pid was printed by the front, the orphan is its child: read the orphan's pid from /proc
+            for entry in Path("/proc").iterdir():
+                if entry.name.isdigit():
+                    try:
+                        stat = (entry / "stat").read_text()
+                        if int(stat[stat.rindex(")") + 2:].split()[1]) == os.getpid() and int(entry.name) != front.pid:
+                            orphan = int(entry.name)
+                    except (OSError, ValueError):
+                        pass
+            self.assertIsNotNone(orphan, "the double-forked daemon was not adopted by the test process")
+            state = None
+            for _ in range(100):
+                state = (Path("/proc") / str(orphan) / "stat").read_text().rsplit(")", 1)[1].split()[0]
+                if state == "Z":
+                    break
+                time.sleep(0.05)
+            self.assertEqual("Z", state, "without a reaper the adopted daemon stays defunct")
+            own = agent.spawn(["sh", "-c", "exit 7"])
+            time.sleep(0.3)  # own is a zombie now, and must not be touched
+            self.assertEqual([orphan], agent.reap_adopted_orphans())
+            self.assertFalse((Path("/proc") / str(orphan)).exists(), "the adopted daemon is gone after the reaper ran")
+            self.assertEqual(7, own.wait(timeout=5), "an own child keeps its exit status: the reaper never waits for it")
+            agent.forget(own)
+        finally:
+            agent.forget(front)
+            front.stdout.close()
+            front.wait()
 
     def test_exec_timeout_kills_the_process_group(self):
         started = time.monotonic()

@@ -20,7 +20,16 @@ python3 "$here/gen/steamgen.py" --json "$sdk/steam/steam_api.json" --out "$out/g
     ${LIB_SDK_DIR:+--lib-json "$LIB_SDK_DIR/steam/steam_api.json"} \
     --entrypoints "$here/../../native-engine/steam-bridge/steamworks-net-entrypoints.txt"
 
-flags="-std=c++17 -O2 -fPIC -fvisibility=hidden -fno-strict-aliasing -fno-exceptions -Wall -Wextra -Werror -Wno-unused-parameter -I$sdk -I$here/src -I$here/tests"
+# the client version of the library's SDK: the proxy creates the game's ISteamClient with it (docs/direct/steam-4.md, item 1)
+if [ -n "${LIB_SDK_DIR:-}" ]; then
+    libclient=$(sed -n 's/^#define STEAMCLIENT_INTERFACE_VERSION[[:space:]]*"\(SteamClient[0-9]*\)".*/\1/p' "$LIB_SDK_DIR/steam/isteamclient.h")
+    [ -n "$libclient" ] || { echo "build.sh: no STEAMCLIENT_INTERFACE_VERSION in $LIB_SDK_DIR/steam/isteamclient.h" >&2; exit 1; }
+    printf '#define LANNER_LIB_CLIENT_VERSION "%s"\n' "$libclient" > "$out/gen/client_version.h"
+else
+    rm -f "$out/gen/client_version.h"
+fi
+
+flags="-std=c++17 -O2 -fPIC -fvisibility=hidden -fno-strict-aliasing -fno-exceptions -Wall -Wextra -Werror -Wno-unused-parameter -I$sdk -I$here/src -I$here/tests -I$out/gen"
 jobs=${JOBS:-4}
 
 compile() {  # compiler, dir, extra flags, sources...
@@ -51,6 +60,9 @@ build_side() {  # compiler, dir, shim link flags, with tests (1/0)
         -Wl,-soname,libsteam_api.so -Wl,-Bsymbolic -Wl,-z,defs -pthread
     $cxx -o "$dir/steam-roundtrip" "$dir/obj/gen_test.o" "$dir/obj/gen_names.o" "$dir/obj/test_main.o" -ldl -pthread
     $cxx -o "$dir/steam-layout" "$dir/obj/gen_layout.o"
+    # the real-library check of the ISteamClient layout (tests/client_layout.sh): a thunk reader and a fake steamclient.so
+    $cxx $flags -o "$dir/steam-client-layout" "$here/tests/client_layout.cpp" -ldl
+    $cxx $flags -shared -o "$dir/fake-steamclient.so" "$here/tests/fake_steamclient.cpp"
 }
 
 for target in "$@"; do

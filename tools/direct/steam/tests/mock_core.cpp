@@ -21,6 +21,9 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -227,6 +230,139 @@ static void control()
     }
 }
 
+}  // namespace mock
+
+// ---- the layout-faithful ISteamClient (LANNER_MOCK_CLIENT_LAYOUT=1) ------------------------------------------
+// The method order of the real ISteamClient, per version. 021 and 023 are checked against the SDK headers by
+// tests/ifaces_check.py (it reads the lists below); 017 is the layout the library's SteamClient() has: INFERRED from the
+// three "Missing interface adapter" pairs of lab 7 (UGC at slot 26, AppList at 27, Video at 35), which it reproduces.
+namespace mock {
+namespace {
+const char *const k_head[] = {"CreateSteamPipe", "BReleaseSteamPipe", "ConnectToGlobalUser", "CreateLocalUser", "ReleaseUser",
+                              "GetISteamUser", "GetISteamGameServer", "SetLocalIPBinding", "GetISteamFriends",
+                              "GetISteamUtils", "GetISteamMatchmaking", "GetISteamMatchmakingServers",
+                              "GetISteamGenericInterface", "GetISteamUserStats", "GetISteamGameServerStats",
+                              "GetISteamApps", "GetISteamNetworking", "GetISteamRemoteStorage", "GetISteamScreenshots"};
+const char *const k_tail017[] = {"RunFrame", "GetIPCCallCount", "SetWarningMessageHook", "BShutdownIfAllPipesClosed",
+                                 "GetISteamHTTP", "DEPRECATED_GetISteamUnifiedMessages", "GetISteamController",
+                                 "GetISteamUGC", "GetISteamAppList", "GetISteamMusic", "GetISteamMusicRemote",
+                                 "GetISteamHTMLSurface", "DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess",
+                                 "DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess",
+                                 "Set_SteamAPI_CCheckCallbackRegisteredInProcess", "GetISteamInventory", "GetISteamVideo",
+                                 "GetISteamParentalSettings"};
+const char *const k_tail021[] = {"GetISteamGameSearch", "RunFrame", "GetIPCCallCount", "SetWarningMessageHook",
+                                 "BShutdownIfAllPipesClosed", "GetISteamHTTP", "GetISteamController", "GetISteamUGC",
+                                 "GetISteamMusic", "GetISteamMusicRemote", "GetISteamHTMLSurface",
+                                 "DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess",
+                                 "DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess",
+                                 "Set_SteamAPI_CCheckCallbackRegisteredInProcess", "GetISteamInventory", "GetISteamVideo",
+                                 "GetISteamParentalSettings", "GetISteamInput", "GetISteamParties", "GetISteamRemotePlay",
+                                 "DestroyAllInterfaces"};
+const char *const k_tail023[] = {"RunFrame", "GetIPCCallCount", "SetWarningMessageHook", "BShutdownIfAllPipesClosed",
+                                 "GetISteamHTTP", "GetISteamController", "GetISteamUGC", "GetISteamMusic",
+                                 "GetISteamHTMLSurface", "DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess",
+                                 "DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess",
+                                 "Set_SteamAPI_CCheckCallbackRegisteredInProcess", "GetISteamInventory", "GetISteamVideo",
+                                 "GetISteamParentalSettings", "GetISteamInput", "GetISteamParties", "GetISteamRemotePlay",
+                                 "DestroyAllInterfaces"};
+
+constexpr int kVersions = 3, kSlots = 48;
+const int k_numbers[kVersions] = {17, 21, 23};
+char g_tags[kVersions][kSlots];
+void *g_vt[kVersions][kSlots];
+void *g_obj[kVersions];  // each object is a pointer to its vtable
+std::vector<std::string> g_names[kVersions];
+
+template <int V, int N>
+void *slot_fn(void *, long, long, const char *)
+{
+    return &g_tags[V][N];
+}
+
+template <int V, int... N>
+void fill_vtable(std::integer_sequence<int, N...>)
+{
+    ((g_vt[V][N] = reinterpret_cast<void *>(&slot_fn<V, N>)), ...);
+}
+
+void build_layouts()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        auto names = [](int v, const char *const *tail, size_t n) {
+            for (const char *h : k_head)
+                g_names[v].push_back(h);
+            for (size_t i = 0; i < n; i++)
+                g_names[v].push_back(tail[i]);
+        };
+        names(0, k_tail017, sizeof k_tail017 / sizeof *k_tail017);
+        names(1, k_tail021, sizeof k_tail021 / sizeof *k_tail021);
+        names(2, k_tail023, sizeof k_tail023 / sizeof *k_tail023);
+        fill_vtable<0>(std::make_integer_sequence<int, kSlots>());
+        fill_vtable<1>(std::make_integer_sequence<int, kSlots>());
+        fill_vtable<2>(std::make_integer_sequence<int, kSlots>());
+        for (int v = 0; v < kVersions; v++)
+            g_obj[v] = g_vt[v];
+    });
+}
+
+int version_index(const char *version)
+{
+    if (!version || strncmp(version, "SteamClient", 11) != 0)
+        return -1;
+    int n = atoi(version + 11);
+    for (int v = 0; v < kVersions; v++)
+        if (k_numbers[v] == n)
+            return v;
+    return -1;
+}
+}  // namespace
+
+void *client_create(const char *version)
+{
+    if (!getenv("LANNER_MOCK_CLIENT_LAYOUT") || !version || strncmp(version, "SteamClient", 11) != 0)
+        return nullptr;
+    build_layouts();
+    event((std::string("client-create ") + version).c_str());
+    int v = version_index(version);
+    return v < 0 ? nullptr : static_cast<void *>(&g_obj[v]);
+}
+
+// The library's own SteamClient(): created by SteamAPI_Init with "SteamClient017" (lab 7, read from the real library).
+void *client_default()
+{
+    if (!getenv("LANNER_MOCK_CLIENT_LAYOUT"))
+        return nullptr;
+    build_layouts();
+    return &g_obj[0];
+}
+
+bool client_get(const char *method, void *self, void **out)
+{
+    if (!getenv("LANNER_MOCK_CLIENT_LAYOUT"))
+        return false;
+    build_layouts();
+    int obj = -1;
+    for (int v = 0; v < kVersions; v++)
+        if (self == &g_obj[v])
+            obj = v;
+    if (obj < 0)
+        return false;
+    int slot = -1;
+    for (size_t i = 0; i < g_names[2].size(); i++)
+        if (g_names[2][i] == method)
+            slot = static_cast<int>(i);
+    if (slot < 0)
+        return false;
+    auto fn = reinterpret_cast<void *(*)(void *, long, long, const char *)>((*static_cast<void ***>(self))[slot]);
+    void *tag = fn(self, 0, 0, "");
+    int landed = static_cast<int>(static_cast<char *>(tag) - &g_tags[obj][0]);
+    const std::string &ran = landed >= 0 && landed < static_cast<int>(g_names[obj].size()) ? g_names[obj][landed] : "?";
+    event(("client-get SteamClient" + std::to_string(k_numbers[obj]) + " " + method + " landed " + ran +
+           (ran == method ? " ok" : " WRONG")).c_str());
+    *out = tag;
+    return true;
+}
 }  // namespace mock
 
 using namespace mock;

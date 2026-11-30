@@ -823,18 +823,93 @@ static void test_probe_interfaces()
     reset_proxy_env();
 }
 
-// the client object the game's Steamworks.NET asks for (SteamClient021) is the library's own (SteamClient023 here)
+// The ISteamClient the game gets must be laid out for the library's flat GetISteam* functions (SteamClient023): those are thunks
+// through the 023 vtable slot of the method, and the real client serves the version it is asked for. The test double's client
+// objects have the real layouts of 017, 021 and 023 (LANNER_MOCK_CLIENT_LAYOUT) and report which method each flat call ran.
+// Lab 7: the proxy handed out the library's own SteamClient(), a 017 object, and three init-time fetches ran another method.
+struct ClientRun {
+    std::string events;
+    int ok = 0, wrong = 0;
+    std::vector<std::string> wrong_lines;
+};
+
+static ClientRun run_client_fetches(const char *label, const char *forced_version)
+{
+    g_proxy_env = {{"LANNER_MOCK_CLIENT_LAYOUT", "1"}};
+    if (forced_version)
+        g_proxy_env.push_back({"LANNER_STEAM_CLIENT_VERSION", forced_version});
+    g_proxy_log_name = std::string("client-") + label + ".log";
+    unlink((g_dir + "/" + g_proxy_log_name).c_str());
+    unlink(g_events.c_str());
+    pid_t p = start_proxy(g_sock, false, false);
+    test_init(true);
+    typedef void *(*get_fn)(void *, HSteamUser, HSteamPipe, const char *);
+    typedef void *(*utils_fn)(void *, HSteamPipe, const char *);
+    auto create = shim<void *(*)(const char *)>("SteamInternal_CreateInterface");
+    void *client = create("SteamClient021");  // what Steamworks.NET 2024.8.0 asks for
+    static const char *const names[] = {"User", "Friends", "Matchmaking", "MatchmakingServers", "UserStats", "Apps",
+                                        "Networking", "RemoteStorage", "Screenshots", "HTTP", "UGC", "Music", "HTMLSurface",
+                                        "Inventory", "Video", "ParentalSettings", "Input", "Parties", "RemotePlay"};
+    for (const char *n : names)
+        shim<get_fn>((std::string("SteamAPI_ISteamClient_GetISteam") + n).c_str())(client, 1, 1, "x");
+    shim<utils_fn>("SteamAPI_ISteamClient_GetISteamUtils")(client, 1, "x");
+    stop_proxy(p);
+    ClientRun r;
+    r.events = read_file(g_events);
+    size_t at = 0;
+    while (at < r.events.size()) {
+        size_t nl = r.events.find('\n', at);
+        std::string line = r.events.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        at = nl == std::string::npos ? r.events.size() : nl + 1;
+        if (line.rfind("client-get ", 0) != 0)
+            continue;
+        (line.size() > 3 && line.compare(line.size() - 3, 3, " ok") == 0 ? r.ok : r.wrong)++;
+        if (line.compare(line.size() - 3, 3, " ok") != 0)
+            r.wrong_lines.push_back(line);
+    }
+    reset_proxy_env();
+    return r;
+}
+
+static bool has_line(const ClientRun &r, const std::string &s)
+{
+    for (auto &l : r.wrong_lines)
+        if (l.find(s) != std::string::npos)
+            return true;
+    return false;
+}
+
 static void test_client_interface()
 {
+    ClientRun good = run_client_fetches("default", nullptr);
+    check(good.ok == 20 && good.wrong == 0 && good.events.find("client-create SteamClient023") != std::string::npos &&
+              good.events.find("client-create SteamClient021") == std::string::npos &&
+              good.events.find("client-create SteamClient017") == std::string::npos,
+          "client: the game asks for SteamClient021; the proxy creates SteamClient023 (the library's flat functions' layout) and all "
+          "20 GetISteam* fetches run the method they name",
+          std::to_string(good.ok) + " ok, " + std::to_string(good.wrong) + " wrong");
+
+    // teeth 1: the lab-7 behaviour, the library's own SteamClient() (a 017 object)
+    ClientRun old17 = run_client_fetches("v017", "SteamClient017");
+    check(old17.wrong > 0 && has_line(old17, "GetISteamMusic landed GetISteamUGC") &&
+              has_line(old17, "GetISteamHTMLSurface landed GetISteamAppList") &&
+              has_line(old17, "GetISteamParties landed GetISteamVideo"),
+          "client: on a SteamClient017 object (what the library's SteamClient() is) the same fetches run other methods: Music -> UGC, "
+          "HTMLSurface -> AppList, Parties -> Video, the three \"Missing interface adapter\" lines of lab 7 (so this test has teeth)",
+          std::to_string(old17.wrong) + " wrong");
+    // teeth 2: lab 6, the game's own SteamClient021
+    ClientRun old21 = run_client_fetches("v021", "SteamClient021");
+    check(old21.wrong > 0 && has_line(old21, "GetISteamHTMLSurface landed GetISteamMusic") &&
+              has_line(old21, "GetISteamHTTP landed BShutdownIfAllPipesClosed"),
+          "client: on a SteamClient021 object the fetches run other methods too (lab 6: Music, HTMLSurface, HTTP, Inventory, ...)",
+          std::to_string(old21.wrong) + " wrong");
+
+    // other versions go to the library's CreateInterface as asked
     pid_t p = start_proxy(g_sock, false, false);
     test_init(true);
     auto create = shim<void *(*)(const char *)>("SteamInternal_CreateInterface");
     auto create_m = mockfn<void *(*)(const char *)>("SteamInternal_CreateInterface");
-    auto client_m = mockfn<void *(*)()>("SteamClient");
-    void *c21 = create("SteamClient021"), *c23 = create("SteamClient023"), *utils = create("SteamUtils010");
-    check(c21 && c21 == client_m() && c23 == c21 && c21 != create_m("SteamClient021"),
-          "client: SteamInternal_CreateInterface(\"SteamClient021\") hands the game the library's own ISteamClient (SteamClient()), "
-          "not a 021 object whose slots its flat functions do not match");
+    void *utils = create("SteamUtils010");
     check(utils && utils == create_m("SteamUtils010"), "client: any other version string goes to the library's CreateInterface as asked");
     stop_proxy(p);
 }
@@ -1134,6 +1209,61 @@ static void test_input_switch()
     reset_proxy_env();
 }
 
+// Lab 7 never exercised the overlay answers (the game never asked: no link was opened). The game's OpenUrl is
+// `SteamUtils.IsOverlayEnabled() ? SteamFriends.ActivateGameOverlayToWebPage(url, 0) : OS.ShellOpen(url)` (IL of
+// SteamPlatformUtilStrategy.OpenUrl), so what matters is that the first answer is false and that nothing else reaches Steam.
+static void test_overlay_paths()
+{
+    if (g_probe_path.empty())
+        return;
+    g_proxy_env = {{"LANNER_STEAM_CENSUS", "1"}};
+    g_proxy_log_name = "overlay-proxy.log";
+    unlink((g_dir + "/overlay-proxy.log").c_str());
+    std::string sock = g_dir + "/overlay.sock";
+    pid_t proxy = start_proxy(sock, false, false);
+    std::string childlog = g_dir + "/overlay-child.log";
+    unlink(childlog.c_str());
+    pid_t child = fork();
+    if (child == 0) {
+        int fd = open(childlog.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        dup2(fd, 2);
+        execl("/proc/self/exe", "steam-roundtrip", "--child", "local", g_shim_path.c_str(), sock.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    waitpid(child, &st, 0);
+    wait_exit(proxy, 5000);
+    std::string shim_log = read_file(childlog), proxy_log = read_file(g_dir + "/overlay-proxy.log");
+    static const char *const local[] = {
+        "SteamAPI_ISteamUtils_IsOverlayEnabled", "SteamAPI_ISteamUtils_BOverlayNeedsPresent",
+        "SteamAPI_ISteamUtils_SetOverlayNotificationPosition", "SteamAPI_ISteamUtils_SetOverlayNotificationInset",
+        "SteamAPI_ISteamFriends_ActivateGameOverlay", "SteamAPI_ISteamFriends_ActivateGameOverlayToUser",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage", "SteamAPI_ISteamFriends_ActivateGameOverlayToStore",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialogConnectString",
+        "SteamAPI_ISteamFriends_ActivateGameOverlayRemotePlayTogetherInviteDialog", "SteamAPI_ISteamUtils_ShowGamepadTextInput",
+        "SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput", "SteamAPI_ISteamUtils_DismissGamepadTextInput",
+        "SteamAPI_ISteamUtils_DismissFloatingGamepadTextInput"};
+    int logged_once = 0;
+    long leaked = 0;
+    std::string missing;
+    for (const char *n : local) {
+        std::string line = std::string(n) + " is answered in this process";
+        size_t first = shim_log.find(line);
+        if (first != std::string::npos && shim_log.find(line, first + 1) == std::string::npos)
+            logged_once++;
+        else
+            missing += std::string(" ") + n;
+        leaked += census(proxy_log, n);
+    }
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0 && logged_once == 15 && leaked == 0,
+          "overlay: all 15 overlay and keyboard functions are answered in the game's process (every boolean false, so the game's "
+          "OpenUrl takes its OS.ShellOpen fallback), each says so once in the shim log, none reaches Steam",
+          "child exit " + std::to_string(WIFEXITED(st) ? WEXITSTATUS(st) : -1) + ", logged once " + std::to_string(logged_once) +
+              ", reached Steam " + std::to_string(leaked) + missing);
+    reset_proxy_env();
+}
+
 // ---- item 4: path translation ------------------------------------------------------------------------
 
 static void test_path_map_logic()
@@ -1245,6 +1375,20 @@ static void test_path_translation()
     manifest_direct(self, "/some/other/place/manifest.vdf");
     check(sent != 0 && sent == local_last_hash(), "paths: a path under no mapped root is passed on unchanged");
 
+    // Lab 7 never reached SetInputActionManifestFilePath; its edges must not be the phone's first run of them
+    manifest(self, nullptr);
+    sent = settle_and_read_trace();
+    manifest_direct(self, nullptr);
+    check(sent != 0 && sent == local_last_hash(), "paths: SetInputActionManifestFilePath(NULL) reaches Steam as NULL");
+    manifest(self, "");
+    sent = settle_and_read_trace();
+    manifest_direct(self, "");
+    check(sent != 0 && sent == local_last_hash(), "paths: SetInputActionManifestFilePath(\"\") reaches Steam unchanged");
+    manifest(self, root.c_str());
+    sent = settle_and_read_trace();
+    manifest_direct(self, "/");
+    check(sent != 0 && sent == local_last_hash(), "paths: the container root itself maps to \"/\"");
+
     set_map(nullptr, nullptr);
     stop_proxy(p);
     reset_proxy_env();
@@ -1276,6 +1420,32 @@ static int child_main(const char *mode, const char *shim_path, const char *sock)
         sleep(60);
     else if (m == "stall")
         shutdown();
+    else if (m == "local") {
+        // every function the shim answers itself, twice (the log line must come once), with the arguments Steamworks.NET passes
+        void *utils = reinterpret_cast<void *(*)()>(dlsym(lib, "SteamAPI_SteamUtils_v010"))();
+        void *friends = reinterpret_cast<void *(*)()>(dlsym(lib, "SteamAPI_SteamFriends_v017"))();
+        auto f = [&](const char *name) { return dlsym(lib, name); };
+        for (int round = 0; round < 2; round++) {
+            bool any = false;
+            any |= reinterpret_cast<bool (*)(void *)>(f("SteamAPI_ISteamUtils_IsOverlayEnabled"))(utils);
+            any |= reinterpret_cast<bool (*)(void *)>(f("SteamAPI_ISteamUtils_BOverlayNeedsPresent"))(utils);
+            reinterpret_cast<void (*)(void *, int)>(f("SteamAPI_ISteamUtils_SetOverlayNotificationPosition"))(utils, 1);
+            reinterpret_cast<void (*)(void *, int, int)>(f("SteamAPI_ISteamUtils_SetOverlayNotificationInset"))(utils, 10, 10);
+            reinterpret_cast<void (*)(void *, const char *)>(f("SteamAPI_ISteamFriends_ActivateGameOverlay"))(friends, "Friends");
+            reinterpret_cast<void (*)(void *, const char *, uint64)>(f("SteamAPI_ISteamFriends_ActivateGameOverlayToUser"))(friends, "steamid", 1);
+            reinterpret_cast<void (*)(void *, const char *, int)>(f("SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage"))(friends, "https://example.invalid/", 0);
+            reinterpret_cast<void (*)(void *, uint32, int)>(f("SteamAPI_ISteamFriends_ActivateGameOverlayToStore"))(friends, 2868840, 0);
+            reinterpret_cast<void (*)(void *, uint64)>(f("SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog"))(friends, 1);
+            reinterpret_cast<void (*)(void *, const char *)>(f("SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialogConnectString"))(friends, "+connect x");
+            reinterpret_cast<void (*)(void *)>(f("SteamAPI_ISteamFriends_ActivateGameOverlayRemotePlayTogetherInviteDialog"))(friends);
+            any |= reinterpret_cast<bool (*)(void *, int, int, const char *, uint32, const char *)>(f("SteamAPI_ISteamUtils_ShowGamepadTextInput"))(utils, 0, 0, "d", 10, "");
+            any |= reinterpret_cast<bool (*)(void *, int, int, int, int, int)>(f("SteamAPI_ISteamUtils_ShowFloatingGamepadTextInput"))(utils, 0, 0, 0, 10, 10);
+            any |= reinterpret_cast<bool (*)(void *)>(f("SteamAPI_ISteamUtils_DismissGamepadTextInput"))(utils);
+            any |= reinterpret_cast<bool (*)(void *)>(f("SteamAPI_ISteamUtils_DismissFloatingGamepadTextInput"))(utils);
+            if (any)
+                return 5;
+        }
+    }
     return user ? 0 : 4;
 }
 
@@ -1455,8 +1625,10 @@ static void test_run_wrapper()
     r = start_run("run2", {"--wait-ms", "500"});
     exited = wait_for([&] { return waitpid(r.pid, &st, WNOHANG) == r.pid; }, 8000);
     log = read_file(r.log);
-    check(exited && WEXITSTATUS(st) == 3 && (now_us() - t0) < 5e6 && log.find("no game connected in time") != std::string::npos,
-          "launcher: if no game connects within --wait-ms, the proxy gives up and the launcher exits 3, with the reason logged",
+    check(exited && WEXITSTATUS(st) == 3 && (now_us() - t0) < 5e6 && log.find("no game connected in time") != std::string::npos &&
+              read_file(g_events).empty(),
+          "launcher: if no game connects within --wait-ms, the proxy gives up and the launcher exits 3, with the reason logged; "
+          "SteamAPI_Init was never called (Steam tracks the proxy as the game from its init, so a wait with no game is never playtime)",
           "exit " + std::to_string(exited ? WEXITSTATUS(st) : -1));
     if (!exited)
         kill(r.pid, SIGKILL), waitpid(r.pid, nullptr, 0);
@@ -1519,6 +1691,13 @@ static void test_run_wrapper()
     pid_t game5 = spawn_child("quit", r.sock);
     waitpid(game5, nullptr, 0);
     bool sup_gone = wait_for([&] { return access(r.pidfile.c_str(), F_OK) != 0; }, 6000);
+    // The detached supervisor is adopted by the nearest subreaper, which in the container is the guest agent. Nobody here
+    // waits for it yet: it must be the only thing left (a zombie of the adopter); the proxy and the front process are
+    // reaped already. Whether the adopter then reaps it is the agent's job (reap_adopted_orphans, tools/tests/test_droiddeck_agent.py).
+    bool sup_defunct = wait_for([&] { return sup > 0 && pid_gone(sup) && !pid_absent(sup); }, 3000);
+    check(sup_gone && sup_defunct && pid_absent(proxy) && pid_absent(r.pid),
+          "launcher --detach: with an adopter that never reaps, the supervisor is the only process left (defunct, adopted); the proxy "
+          "and the front process are reaped (so reaping adopted orphans belongs to the guest agent)");
     int sst = 0;
     bool reaped_by_us = sup > 0 && waitpid(sup, &sst, 0) == sup;  // we are the subreaper
     check(sup_gone && reaped_by_us && WIFEXITED(sst) && WEXITSTATUS(sst) == 0 && pid_absent(proxy),
@@ -1777,6 +1956,7 @@ int main(int argc, char **argv)
         test_run_wrapper();
         test_probe_interfaces();
         test_client_interface();
+        test_overlay_paths();
         test_cache();
         test_cache_counts();
         test_local_answers();

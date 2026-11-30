@@ -14,6 +14,7 @@
 #include "steam/steam_api_flat.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <memory>
 #include <cerrno>
 #include <csignal>
@@ -289,14 +290,22 @@ void op_pump(Ctx &c)
     memcpy(c.w.b->data() + count_at, &count, 4);
 }
 
-// SteamInternal_CreateInterface("SteamClient0NN"): the game's Steamworks.NET (SDK 1.60) asks for SteamClient021, the
-// library (SDK 1.65) is built for SteamClient023, and the real Steam client serves the version it is asked for. The
-// library's flat ISteamClient functions (SteamAPI_ISteamClient_GetISteamHTTP, ...) call through the vtable of 023, which
-// has two slots fewer after Screenshots (GetISteamGameSearch, GetISteamMusicRemote are gone): on a 021 object seven of the
-// game's init-time fetches (HTTP, Music, HTMLSurface, Inventory, Video, ParentalSettings, Parties) ran the wrong ISteamClient
-// method (lab 6 log: "Missing interface adapter for STEAMMUSIC_INTERFACE_VERSION001 UGC"). So the client handed out is the
-// library's own, SteamClient(), whose layout its flat functions expect; every other interface goes to Valve's function
-// as asked. The interface versions themselves are mapped by the steam bridge, as before. docs/direct/steam-3.md, item 1.
+// SteamInternal_CreateInterface("SteamClient0NN"): the game's Steamworks.NET (SDK 1.60) asks for SteamClient021. The library
+// (SDK 1.65)'s flat ISteamClient functions (SteamAPI_ISteamClient_GetISteamHTTP, ...) are thunks that call through the vtable
+// of SteamClient023 whatever object they are given, so the object must be a real 023 one. A 021 object has three more slots
+// before GetISteamInventory (GameSearch, MusicRemote and the deprecated AppList: lab 6's "Missing interface adapter" lines).
+// The library's own SteamClient() is no help: SteamAPI_Init creates it with CreateInterface("SteamClient017") (lab 7: the same
+// lines came back, Music -> UGC, HTMLSurface -> AppList, Parties -> Video, exactly the 017 layout), and keeps a second,
+// internal one for "SteamClient023". So the client the game gets is created here with the version the library is built for
+// (LANNER_LIB_CLIENT_VERSION, the STEAMCLIENT_INTERFACE_VERSION of the library's SDK headers, set by build.sh), whatever the
+// game asked for. Every other interface goes to Valve's function as asked. docs/direct/steam-4.md, item 1.
+#if __has_include("client_version.h")
+#include "client_version.h"
+#endif
+#ifndef LANNER_LIB_CLIENT_VERSION
+#define LANNER_LIB_CLIENT_VERSION "SteamClient023"
+#endif
+
 void op_create_interface(Ctx &c)
 {
     static const int create_idx = method_index("SteamInternal_CreateInterface"), client_idx = method_index("SteamClient");
@@ -304,17 +313,27 @@ void op_create_interface(Ctx &c)
     if (c.bad())
         return;
     void *create = create_idx >= 0 ? g_fn[create_idx] : nullptr, *client = client_idx >= 0 ? g_fn[client_idx] : nullptr;
-    void *p;
-    if (version && strncmp(version, "SteamClient", 11) == 0 && client) {
-        static std::atomic<bool> said{false};
-        p = reinterpret_cast<void *(*)()>(client)();
-        if (!said.exchange(true))
-            say("%s asked for: serving the library's own ISteamClient (SteamClient()), the version its flat functions are laid out for",
-                version);
-    } else if (create) {
-        p = reinterpret_cast<void *(*)(const char *)>(create)(version);
-    } else {
+    if (!create)
         return c.fail(kUnavailable);
+    auto create_fn = reinterpret_cast<void *(*)(const char *)>(create);
+    void *p;
+    if (version && strncmp(version, "SteamClient", 11) == 0) {
+        static const char *lib_version = [] {
+            const char *e = getenv("LANNER_STEAM_CLIENT_VERSION");
+            return e && *e ? e : LANNER_LIB_CLIENT_VERSION;
+        }();
+        static std::atomic<bool> said{false};
+        p = create_fn(lib_version);
+        const char *how = "served";
+        if (!p && client) {
+            p = reinterpret_cast<void *(*)()>(client)();
+            how = "NOT SERVED by this Steam client, so the library's own SteamClient() (a SteamClient017 object) stands in; flat GetISteam* calls will land on wrong slots";
+        }
+        if (!said.exchange(true))
+            say("%s asked for: creating %s instead, the version the library's flat functions are laid out for (%s)", version,
+                lib_version, how);
+    } else {
+        p = create_fn(version);
     }
     c.ret_handle(p);
 }
