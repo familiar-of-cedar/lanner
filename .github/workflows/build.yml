@@ -4,7 +4,8 @@ run-name: ${{ github.event_name == 'pull_request' && format('building pr {0} on 
 on:
   push:
     # main, plus the fork's work branches so each can be built and installed without a PR.
-    branches: [ main, 'perf/**', 'cleanup/**', 'ux/**', 'test/**', 'autofix/**' ]
+    # direct/** and devloop/** builds carry the Direct engine, found by its key (tools/direct/engine/engine_key.sh).
+    branches: [ main, 'perf/**', 'cleanup/**', 'ux/**', 'test/**', 'autofix/**', 'direct/**', 'devloop/**' ]
     paths-ignore:
       - '**/*.md'
       - 'LICENSE'
@@ -27,7 +28,7 @@ on:
         type: boolean
         default: false
       direct_engine_run:
-        description: Lanner Direct only. Run id of a "Direct engine build" whose engine and kit go into this APK (empty = a normal APK)
+        description: "Lanner Direct. auto = the engine built for this tree's engine key (waits for a running engine build), none = a normal APK, or the run id of a Direct engine build. Empty = auto on direct/** and devloop/**, none elsewhere"
         type: string
         default: ''
 
@@ -559,13 +560,30 @@ jobs:
           done
           python3 -c 'import runpy, sys; c = runpy.run_path(sys.argv[1])["COMPONENT"]; assert c["tag"] == sys.argv[2], c; print("embedding", c["tag"])' \
             tools/linuxfs/overlay/usr/local/bin/droiddeck-native-godot "${{ needs.engine.outputs.tag }}"
-      - name: Fetch the Direct engine build (only when a run id was given)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.direct_engine_run != '' }}
+      - name: Find the Direct engine build for this tree
+        id: direct-engine
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ inputs.direct_engine_run }}
+        run: |
+          set -euo pipefail
+          if [ -z "$WANT" ]; then
+            case "$GITHUB_REF_NAME" in direct/*|devloop/*) WANT=auto ;; *) WANT=none ;; esac
+          fi
+          case "$WANT" in
+            none) echo "a normal APK (no Direct engine)" ;;
+            auto) tools/ci/direct-engine.sh resolve 45 ;;
+            *) echo "run=$WANT" >> "$GITHUB_OUTPUT"; echo "Direct engine from run $WANT (given by hand)" ;;
+          esac
+      - name: Fetch the Direct engine build
+        if: ${{ steps.direct-engine.outputs.run != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: direct-engine-android-arm64
+          pattern: direct-engine-android-arm64*
+          merge-multiple: true
           path: ${{ runner.temp }}/direct-engine
-          run-id: ${{ inputs.direct_engine_run }}
+          run-id: ${{ steps.direct-engine.outputs.run }}
           github-token: ${{ github.token }}
 
       - name: Build
@@ -580,6 +598,7 @@ jobs:
           direct=()
           if [ -f "$RUNNER_TEMP/direct-engine/godot-lib.template_release.aar" ]; then
             ( cd "$RUNNER_TEMP/direct-engine" && sha256sum -c SHA256SUMS && mkdir -p kit && tar -xf kit.tar -C kit )
+            if [ -n "${{ steps.direct-engine.outputs.key }}" ]; then test "$(cat "$RUNNER_TEMP/direct-engine/ENGINE_KEY")" = "${{ steps.direct-engine.outputs.key }}"; fi
             # Third-party Steamworks.NET (MIT): the pinned Linux build + licence go in as assets, only in a Direct build.
             sh tools/direct/steam/fetch-steamworks-net.sh "$RUNNER_TEMP/swnet"
             direct=(-PdirectEngineAar="$RUNNER_TEMP/direct-engine/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/direct-engine/kit" -PdirectSteamworksNetDir="$RUNNER_TEMP/swnet")
@@ -878,7 +897,8 @@ jobs:
     needs: [build, checks]
     # A fork's APK downloads each add-on pack from upstream's DroidDeck-Components release, then from the fork's own
     # release of the same tag (AddonPack.urls). A pack the fork changed exists only here, so publish it to the fork.
-    if: github.event_name == 'push' && github.event.repository.fork
+    # Not for direct/** and devloop/**: those were dispatched builds before and published nothing.
+    if: github.event_name == 'push' && github.event.repository.fork && !startsWith(github.ref_name, 'direct/') && !startsWith(github.ref_name, 'devloop/')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

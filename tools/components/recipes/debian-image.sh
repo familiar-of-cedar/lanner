@@ -8,11 +8,18 @@ if gh release download "$DEBIAN_IMAGE_TAG" -R "$GITHUB_REPOSITORY" -p "$DEBIAN_I
   rm -f /tmp/debian-image.tar.zst
 else
   echo "::warning::the hosted Debian image could not be fetched; pulling from the registry instead"
-  for attempt in 1 2 3 4 5; do
-    docker pull "$image" && break
-    [ "$attempt" -lt 5 ] || { echo "::error::could not pull $image after $attempt attempts"; exit 1; }
-    echo "pull attempt $attempt failed (registry busy?); retrying in $((attempt * 30)) s"
-    sleep $((attempt * 30))
+  # The same official image from three registries: ECR Public answered "toomanyrequests: Data limit exceeded" for
+  # minutes at a time on 2026-11-30.
+  mirrors=("$image" mirror.gcr.io/library/debian:bullseye docker.io/library/debian:bullseye)
+  for attempt in 1 2 3 4 5 6; do
+    from=${mirrors[$(( (attempt - 1) % ${#mirrors[@]} ))]}
+    if docker pull "$from"; then
+      [ "$from" = "$image" ] || docker tag "$from" "$image"
+      break
+    fi
+    [ "$attempt" -lt 6 ] || { echo "::error::could not pull debian:bullseye from ${mirrors[*]} after $attempt attempts"; exit 1; }
+    echo "pull attempt $attempt ($from) failed; retrying in $((attempt * 10)) s"
+    sleep $((attempt * 10))
   done
 fi
 docker image ls "$image"

@@ -1,13 +1,16 @@
 name: Direct engine build (Godot 4.5.1 for Android arm64, with our patches and compat modules)
 
 # Lanner Direct (docs/direct/engine-1.md): the engine as an Android library, its Java half as an aar and the .NET
-# kit, built by tools/direct/engine. One artifact, direct-engine-android-arm64, which "Build APK" takes when it is
-# dispatched with this run's id. No game files, no Steam library, no Spine or FMOD code.
+# kit, built by tools/direct/engine. One artifact, direct-engine-android-arm64-<key>, where <key> is
+# tools/direct/engine/engine_key.sh (a hash of the engine sources and the patch set). "Build APK" finds it by that
+# name, from any branch; a tree whose key already has an artifact builds no engine here (docs/devloop/devloop-2.md).
+# The SCons cache travels between runs and branches as an artifact too. No game files, no Steam library, no Spine
+# or FMOD code.
 
 on:
   workflow_dispatch:
   push:
-    branches: ['direct/**']
+    branches: ['direct/**', 'devloop/**']
     paths:
       - 'tools/direct/engine/**'
       - 'tools/direct/tex/**'
@@ -21,10 +24,12 @@ on:
       - 'app/src/test/java/com/droiddeck/launcher/direct/**'
       - 'app/build.gradle'
       - 'tools/direct/steam/fetch-steamworks-net.sh'
+      - 'tools/ci/direct-engine.sh'
       - '.github/workflows/direct-engine-build.yml'
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: direct-engine-${{ github.ref_name }}
@@ -38,6 +43,26 @@ env:
   GODOT_URL: https://github.com/godotengine/godot-builds/releases/download/4.5.1-stable
 
 jobs:
+  plan:
+    name: Engine key, and whether this engine is already built
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.plan.outputs.android_key }}
+      run: ${{ steps.plan.outputs.android_run }}
+      cache_run: ${{ steps.plan.outputs.android_cache_run }}
+      desktop_key: ${{ steps.plan.outputs.desktop_key }}
+      desktop_run: ${{ steps.plan.outputs.desktop_run }}
+      desktop_cache_run: ${{ steps.plan.outputs.desktop_cache_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci/direct-engine.sh plan
+
   save-time:
     # Issue #14 / docs/direct/save-time-1.md: Godot's Android file-time code (max of mtime and ctime) made the game copy every cloud
     # save over the local one. Compiles that one function from stock and from the patched source and runs both on files with
@@ -68,6 +93,8 @@ jobs:
 
   android:
     name: Android arm64 engine, aar and kit
+    needs: plan
+    if: needs.plan.outputs.run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -84,18 +111,27 @@ jobs:
       - name: Build tools
         run: |
           set -euo pipefail
-          python3 -m pip install --user --break-system-packages scons
+          tools/ci/direct-engine.sh retry 4 python3 -m pip install --user --break-system-packages scons
           # sdkmanager stops reading the licence answers early; with pipefail `yes` would then fail the step.
-          ( set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-35" > /dev/null )
-          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          tools/ci/direct-engine.sh retry 4 bash -c 'yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-35" > /dev/null; test -d "$ANDROID_HOME/ndk/$NDK_VERSION"'
           scons --version | head -1
-      - uses: actions/cache@v4
-        with:
-          path: ${{ env.DIRECT_WORK }}/scons-cache
-          key: direct-scons-android-arm64-${{ hashFiles('tools/direct/engine/**', 'tools/native-engine/modules/**', 'tools/native-engine/patches/**') }}
-          restore-keys: direct-scons-android-arm64-
+      - name: SCons cache from the last engine build (this branch first, then any branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci/direct-engine.sh cache-restore android-arm64 "${{ needs.plan.outputs.cache_run }}"
       - name: Engine library (libgodot_android.so)
-        run: tools/direct/engine/build.sh android-arm64
+        run: tools/ci/direct-engine.sh retry 2 tools/direct/engine/build.sh android-arm64
+      - name: Pack the SCons cache (only what this build used or made)
+        if: always()
+        run: tools/ci/direct-engine.sh cache-pack android-arm64
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct-scons-cache-android-arm64
+          path: ${{ runner.temp }}/scons-cache-android-arm64.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
       - name: The save-time patch is in the tree the library was built from
         run: grep -q 'android_direct_mtime.py' "$DIRECT_WORK/godot/drivers/unix/file_access_unix.cpp"
       - name: The memory, texture and diagnostics patches are in the tree and their switches in the library
@@ -131,7 +167,7 @@ jobs:
       - name: Godot's Java half (aar)
         run: tools/direct/engine/build.sh aar
       - name: .NET kit (Mono for android-arm64, stock GodotSharp)
-        run: tools/direct/engine/build_kit.sh android-arm64
+        run: tools/ci/direct-engine.sh retry 3 tools/direct/engine/build_kit.sh android-arm64
       - name: Pack the artifact
         run: |
           set -euo pipefail
@@ -145,19 +181,23 @@ jobs:
           grep -q 'Lanner.Direct.PreInit.dll' "$RUNNER_TEMP/kit.list"
           grep -q '"preinit": "Lanner.Direct.PreInit.dll"' "$A/kit.json"
           echo "$GITHUB_SHA" > "$A/VERSION"
-          ( cd "$A" && sha256sum libgodot_android.so godot-lib.template_release.aar kit.tar kit.json VERSION > SHA256SUMS && cat SHA256SUMS && ls -la )
+          echo "${{ needs.plan.outputs.key }}" > "$A/ENGINE_KEY"
+          test "$(tools/direct/engine/engine_key.sh android)" = "${{ needs.plan.outputs.key }}"
+          ( cd "$A" && sha256sum libgodot_android.so godot.syms godot-lib.template_release.aar kit.tar kit.json VERSION ENGINE_KEY > SHA256SUMS && cat SHA256SUMS && ls -la )
           ! unzip -l "$A/godot-lib.template_release.aar" | grep -q 'libc++_shared.so'
           ! tar -tf "$A/kit.tar" | grep -i 'steam'
       - uses: actions/upload-artifact@v4
         with:
-          name: direct-engine-android-arm64
+          name: direct-engine-android-arm64-${{ needs.plan.outputs.key }}
           path: ${{ runner.temp }}/artifact/
+          compression-level: 1
           retention-days: 30
 
   host:
     # A job of its own so a host failure does not throw away the engine job's SCons cache, and can be re-run alone.
     name: The host compiles against the aar, and its unit tests pass
-    needs: android
+    needs: [plan, android]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.android.result == 'success' || (needs.android.result == 'skipped' && needs.plan.outputs.run != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -168,15 +208,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       - name: NDK
         run: |
           set -euo pipefail
-          ( set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null )
-          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          tools/ci/direct-engine.sh retry 4 bash -c 'yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null; test -d "$ANDROID_HOME/ndk/$NDK_VERSION"'
       - uses: actions/download-artifact@v4
         with:
-          name: direct-engine-android-arm64
+          name: direct-engine-android-arm64-${{ needs.plan.outputs.key }}
           path: ${{ runner.temp }}/artifact
+          run-id: ${{ needs.plan.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Compile and test
         run: |
           set -euo pipefail
@@ -185,8 +229,9 @@ jobs:
           export GITHUB_ACTIONS=false
           git submodule update --init external/MaliBridge
           mkdir -p "$RUNNER_TEMP/kit" && tar -xf "$RUNNER_TEMP/artifact/kit.tar" -C "$RUNNER_TEMP/kit"
-          sh tools/direct/steam/fetch-steamworks-net.sh "$RUNNER_TEMP/swnet"
-          ./gradlew --no-daemon --console=plain :app:compileDebugKotlin :app:processDebugMainManifest :app:mergeDebugAssets \
+          ( cd "$RUNNER_TEMP/artifact" && sha256sum -c SHA256SUMS && test "$(cat ENGINE_KEY)" = "${{ needs.plan.outputs.key }}" )
+          tools/ci/direct-engine.sh retry 3 sh tools/direct/steam/fetch-steamworks-net.sh "$RUNNER_TEMP/swnet"
+          ./gradlew --console=plain :app:compileDebugKotlin :app:processDebugMainManifest :app:mergeDebugAssets \
             -PdirectEngineAar="$RUNNER_TEMP/artifact/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/kit" \
             -PdirectSteamworksNetDir="$RUNNER_TEMP/swnet" -PndkVersion="$NDK_VERSION" > "$RUNNER_TEMP/host-compile.log" 2>&1 \
             || { grep -v '^w: ' "$RUNNER_TEMP/host-compile.log" | tail -80; exit 1; }
@@ -197,18 +242,19 @@ jobs:
           A=$(find app/build/intermediates -type d -name 'direct' -path '*mergeDebugAssets*' | head -1)/managed
           ls -la "$A"; test -s "$A/Steamworks.NET.dll"; test -s "$A/Steamworks.NET.LICENSE.txt"; grep -q '"release":"2024.8.0"' "$A/managed.json"
           grep -q "$(sha256sum "$A/Steamworks.NET.dll" | cut -d' ' -f1)" "$A/managed.json"
-          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests 'com.droiddeck.launcher.direct.*' \
+          ./gradlew --console=plain :app:testDebugUnitTest --tests 'com.droiddeck.launcher.direct.*' \
             --tests 'com.droiddeck.launcher.session.ExperimentsTest' > "$RUNNER_TEMP/host-test.log" 2>&1 \
             || { grep -v '^w: ' "$RUNNER_TEMP/host-test.log" | tail -80; exit 1; }
           tail -5 "$RUNNER_TEMP/host-test.log"
           # ... and a plain build (no engine properties) compiled and tested above carries none of it.
-          ./gradlew --no-daemon --console=plain :app:mergeDebugAssets > "$RUNNER_TEMP/plain-assets.log" 2>&1 || { tail -40 "$RUNNER_TEMP/plain-assets.log"; exit 1; }
+          ./gradlew --console=plain :app:mergeDebugAssets > "$RUNNER_TEMP/plain-assets.log" 2>&1 || { tail -40 "$RUNNER_TEMP/plain-assets.log"; exit 1; }
           test -z "$(find app/build/intermediates -path '*mergeDebugAssets*' \( -name 'Steamworks*' -o -name managed.json \))"
           grep -q 'DIRECT_STEAMWORKS_NET_SHA256 = ""' app/build/generated/source/buildConfig/debug/com/droiddeck/launcher/BuildConfig.java
 
 
   desktop:
     name: Same source and patches on desktop; a C# game runs from the Direct folder
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -221,17 +267,49 @@ jobs:
       - name: Build deps
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential pkg-config lld libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev \
-            libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev
-          python3 -m pip install --user --break-system-packages scons
-      - uses: actions/cache@v4
+          bash tools/ci/install-ubuntu-packages.sh build-essential pkg-config lld libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev \
+            libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev xvfb libvulkan1 mesa-vulkan-drivers
+          tools/ci/direct-engine.sh retry 4 python3 -m pip install --user --break-system-packages scons
+      - name: The desktop engine for this key, when a run already built it
+        id: prebuilt
+        if: needs.plan.outputs.desktop_run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
         with:
-          path: ${{ env.DIRECT_WORK }}/scons-cache
-          key: direct-scons-linux-x86_64-${{ hashFiles('tools/direct/engine/**', 'tools/native-engine/modules/**', 'tools/native-engine/patches/**') }}
-          restore-keys: direct-scons-linux-x86_64-
+          name: direct-engine-linux-x86_64-${{ needs.plan.outputs.desktop_key }}
+          path: ${{ env.DIRECT_WORK }}/out/linux-x86_64
+          run-id: ${{ needs.plan.outputs.desktop_run }}
+          github-token: ${{ github.token }}
+      - name: SCons cache from the last engine build (this branch first, then any branch)
+        if: steps.prebuilt.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci/direct-engine.sh cache-restore linux-x86_64 "${{ needs.plan.outputs.desktop_cache_run }}"
       - name: Engine (linux-x86_64 template with the Direct patches)
-        run: tools/direct/engine/build.sh linux-x86_64
+        if: steps.prebuilt.outcome != 'success'
+        run: tools/ci/direct-engine.sh retry 2 tools/direct/engine/build.sh linux-x86_64
+      - name: Pack the SCons cache (only what this build used or made)
+        if: always() && steps.prebuilt.outcome != 'success'
+        run: tools/ci/direct-engine.sh cache-pack linux-x86_64
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.prebuilt.outcome != 'success'
+        with:
+          name: direct-scons-cache-linux-x86_64
+          path: ${{ runner.temp }}/scons-cache-linux-x86_64.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: steps.prebuilt.outcome != 'success'
+        with:
+          name: direct-engine-linux-x86_64-${{ needs.plan.outputs.desktop_key }}
+          path: |
+            ${{ env.DIRECT_WORK }}/out/linux-x86_64/godot
+            ${{ env.DIRECT_WORK }}/out/linux-x86_64/godot.syms
+          compression-level: 1
+          retention-days: 30
+      - name: The engine binary runs
+        run: chmod +x "$DIRECT_WORK/out/linux-x86_64/godot" && "$DIRECT_WORK/out/linux-x86_64/godot" --headless --version
       - name: Stall watchdog and timeline, alone
         run: |
           set -euo pipefail
@@ -242,21 +320,20 @@ jobs:
       - name: Texture path on synthetic BC textures (forced no-BC device, half size, ASTC overlay pack, cache folder)
         run: |
           set -euo pipefail
-          sudo apt-get install -y -qq xvfb libvulkan1 mesa-vulkan-drivers
           tools/linuxfs/texpack/build.sh "$RUNNER_TEMP/droiddeck-ctex-astc"
           CTEX_ASTC="$RUNNER_TEMP/droiddeck-ctex-astc" python3 -W ignore -m unittest tools/direct/tex/tests/test_texpack.py
           tools/direct/tex/tests/run_textest.sh "$DIRECT_WORK/out/linux-x86_64/godot" "$RUNNER_TEMP/droiddeck-ctex-astc" "$RUNNER_TEMP/textest" 3 \
             || { tail -30 "$RUNNER_TEMP"/textest/t/*.log; exit 1; }
       - name: .NET kit (CoreCLR for linux-x64, stock GodotSharp)
-        run: DIRECT_KIT_CORECLR=1 tools/direct/engine/build_kit.sh linux-x64
+        run: DIRECT_KIT_CORECLR=1 tools/ci/direct-engine.sh retry 3 tools/direct/engine/build_kit.sh linux-x64
       - name: Export the bench (a public C# test project) with the official editor
         working-directory: tools/native-engine/bench
         run: |
           set -euo pipefail
           export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
           mkdir -p ~/godot && ( cd ~/godot
-            curl -fsSL -o ed.zip "$GODOT_URL/Godot_v${GODOT_VER}_mono_linux_x86_64.zip" && unzip -q ed.zip
-            curl -fsSL -o t.tpz "$GODOT_URL/Godot_v${GODOT_VER}_mono_export_templates.tpz"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o ed.zip "$GODOT_URL/Godot_v${GODOT_VER}_mono_linux_x86_64.zip" && unzip -q ed.zip
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o t.tpz "$GODOT_URL/Godot_v${GODOT_VER}_mono_export_templates.tpz"
             T=~/.local/share/godot/export_templates/4.5.1.stable.mono
             mkdir -p "$T" && unzip -q t.tpz -d tt && mv tt/templates/* "$T"/ )
           ED=$(find ~/godot -name 'Godot_v*_mono_linux.x86_64' -type f | head -1); chmod +x "$ED"
@@ -310,4 +387,3 @@ jobs:
           # min: a ceiling; the game's lower 25 stays
           run_bench min25 25 DROIDDECK_DIRECT_FPS_TARGET=100 DROIDDECK_DIRECT_FPS_CLAMP=min
           python3 "$GITHUB_WORKSPACE/tools/direct/engine/tests/check_framelog_run.py" "$RUNNER_TEMP/fl-min25" 40 4
-# (host job: Maven Central 429s are transient; push again to re-run, workflow_dispatch needs admin rights)
