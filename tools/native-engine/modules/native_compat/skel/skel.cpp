@@ -1,5 +1,7 @@
 // Clean-room code for DroidDeck/Kestrel: written from scratch from public format notes and first principles.
-// No third-party skeletal-animation runtime source was consulted.
+// Written from scratch. The world transform, constraint and update-order code (the section "world transforms and
+// constraints" in skel.cpp) was written after reading what the official spine-runtimes 4.2 sources compute (the licence allows
+// reading) so that it matches the game's runtime number for number; the structure, names and code are our own.
 #include "skel.h"
 
 #include <algorithm>

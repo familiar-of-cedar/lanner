@@ -372,3 +372,27 @@ Confusion, tool friction and places where the work fought the architecture, as t
   numpy, pillow and opencv.
 - Reading the 14-minute first full sweep as a hang took too long because the progress was invisible; `sweep.py` now reruns what a
   crashed chunk dropped and prints how many.
+
+
+## spine-standin-2 squad (`fix/spine-standin-2`)
+
+- The stand-in's constraint code had been fitted number by number to a handful of game skeletons (a "chord table" for paths, a
+  point-tip then an angle-offset model for physics, three `DROIDDECK_NATIVE_SPINE_*` knobs for no-scale). Every fit was
+  right for the skeleton it was fitted on and wrong elsewhere, and the knobs made the right answer depend on the environment.
+  Reading the official 4.2 maths once and writing it down in our own structure took less time than any one fit and cleared
+  most findings at once; the lesson is to check the update order and the published algorithm before fitting a model.
+- `skelbin.py` writes `order` 0 for every constraint unless the rig sets it. The reference runtime then updates only the first
+  constraint it finds for each order value, silently. A synthetic rig with two constraints must give distinct `order`s.
+- Synthetic attachments whose key differs from their region name (`"w"` holding region `bar`) make the harness's per-slot
+  isolation fail on our side (`set_attachment_name` looks up by key) and look like a stand-in bug (two SLOTB findings that sat in
+  the accepted list). Keep key and name equal in rigs.
+- `cp` is aliased to `-i`: a `cp a b` in the middle of a command chain waited for an answer and the whole chain stalled for two
+  minutes. Use `command cp -f`. A `pkill -f` whose pattern is in the command line is refused by the tool permission layer.
+- The numbers in the harness's `bounds` are in a y-down space the reference runtime computes in (skeleton scale y -1). A few of its
+  formulas (rebuilding an applied transform) mix y-down and y-up matrices; matching them needs the same y-down values, not a
+  mathematically cleaner version. The frog_knight hanky bones were the reduction.
+- Two hypotheses were wrong before the data corrected them: that the clipping difference was a polygon problem (it was a clip slot
+  that names itself as end slot) and that the transition differences were "keys leaking" (the reference keeps stale values and our
+  per-frame reset hides them; turning the reset off made everything worse, so the right fix is a full animation-state port).
+- Builds: `scons` is not on PATH (the render-check venv has it) and the devloop's `build.sh` hides scons errors behind a grep, so a
+  missing scons looks like a 0.2 second successful build with an old binary.
