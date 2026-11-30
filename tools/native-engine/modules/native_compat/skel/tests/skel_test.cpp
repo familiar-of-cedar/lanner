@@ -159,6 +159,76 @@ static void test_slots_events_draw_order_deform() {
 	NEAR(v[3], 1);
 }
 
+// An attachment, deform, sequence frame or draw order that an animation set must not outlive that animation:
+// a slot with no setup attachment that only "attack" shows (a tentacle that reaches out and is hidden again by
+// leaving the animation) stays drawn, at its unposed setup position, once "idle" takes over.
+static const char *RIG_LEAK = R"({
+ "skeleton": {"spine": "4.2.43", "hash": "h"},
+ "bones": [
+  {"name": "root"},
+  {"name": "reach", "parent": "root", "x": 0, "y": 100, "rotation": 180, "length": 30},
+  {"name": "reach2", "parent": "reach", "x": 30, "length": 30}
+ ],
+ "slots": [
+  {"name": "body", "bone": "root", "attachment": "body"},
+  {"name": "tentacle", "bone": "reach"},
+  {"name": "front", "bone": "root", "attachment": "front"}
+ ],
+ "skins": [{"name": "default", "attachments": {
+   "body": {"body": {"width": 10, "height": 10}},
+   "tentacle": {"worm": {"type": "mesh", "uvs": [0,0, 1,0, 1,1, 0,1],
+      "vertices": [0, 0, 60, 0, 60, 20, 0, 20], "triangles": [0, 1, 2, 0, 2, 3], "hull": 4}},
+   "front": {"front": {"width": 10, "height": 10}}
+ }}],
+ "animations": {
+  "attack": {"slots": {"tentacle": {"attachment": [{"name": "worm"}]}},
+             "bones": {"reach": {"translate": [{"x": 0, "y": -90}]}},
+             "drawOrder": [{"time": 0, "offsets": [{"slot": "front", "offset": -2}]}]},
+  "idle": {"bones": {"root": {"rotate": [{"time": 0, "value": 0}, {"time": 1, "value": 5}]}}}
+ }
+})";
+
+static void leak_step(AnimationState &st, Skeleton &sk, float dt) {
+	st.update(dt);
+	st.apply(sk);
+	sk.update(dt);
+	sk.update_world_transform();
+}
+
+static void test_animation_leaves_slots_at_setup() {
+	auto sd = load(RIG_LEAK);
+	if (!sd) return;
+	AnimationStateData asd;
+	asd.skeleton = sd.get();
+	AnimationState st(&asd);
+	Skeleton sk(sd.get());
+	st.set_animation(0, "attack", false);
+	leak_step(st, sk, 0.1f);
+	CHECK(sk.slots[1].attachment && sk.slots[1].attachment->name == "worm");
+	CHECK(sk.draw_order[0] == 2 && sk.draw_order[1] == 0);
+	std::vector<float> v;
+	sk.world_vertices(1, v);
+	NEAR(v[1], 10); // posed: the reach bone sits 90 below its setup
+	// The queued next animation replaces it (default mix 0): the tentacle is gone and the order is the setup one.
+	st.set_animation(0, "idle", true);
+	leak_step(st, sk, 0.1f);
+	CHECK(sk.slots[1].attachment == nullptr);
+	CHECK(sk.draw_order[0] == 0 && sk.draw_order[1] == 1 && sk.draw_order[2] == 2);
+	CHECK(sk.slots[0].attachment && sk.slots[0].attachment->name == "body");
+	// Same through a crossfade: the tentacle is dropped when the mix starts, as a discrete key does not blend.
+	st.set_animation(0, "attack", false);
+	leak_step(st, sk, 0.1f);
+	CHECK(sk.slots[1].attachment != nullptr);
+	asd.set_mix("attack", "idle", 0.5f);
+	st.set_animation(0, "idle", true);
+	leak_step(st, sk, 0.1f);
+	CHECK(sk.slots[1].attachment == nullptr);
+	// A script's own attachment survives animation frames that do not key the slot.
+	CHECK(sk.set_attachment("tentacle", "worm"));
+	leak_step(st, sk, 0.1f);
+	CHECK(sk.slots[1].attachment && sk.slots[1].attachment->name == "worm");
+}
+
 static void test_crossfade() {
 	auto sd = load(RIG4);
 	if (!sd) return;
@@ -928,6 +998,7 @@ int main() {
 	test_linear_and_bezier();
 	test_slots_events_draw_order_deform();
 	test_crossfade();
+	test_animation_leaves_slots_at_setup();
 	test_ik();
 	test_skin_gating();
 	test_noscale_nonuniform_parent();
