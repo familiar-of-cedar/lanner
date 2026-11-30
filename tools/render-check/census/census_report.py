@@ -23,9 +23,9 @@ SUPPORT = {
     # slots
     "slot.blend.normal": (Y, ""),
     "slot.blend.additive": (Y, "CanvasItem add"),
-    "slot.blend.multiply": (P, "CanvasItem MUL; Spine's multiply also uses the source alpha"),
+    "slot.blend.multiply": (Y, "CanvasItem MUL; frames match the reference on the synthetic rig and on the 3 game skeletons"),
     "slot.blend.screen": (P, "drawn as additive (the canvas has no screen blend)"),
-    "slot.two_color_tint": (P, "dark colour is parsed and animated but never reaches the draw"),
+    "slot.two_color_tint": (P, "dark colour is parsed and animated but never reaches the draw; no pixel difference seen at the sampled poses of the 4 skeletons"),
     # attachments
     "attachment.region": (Y, ""),
     "attachment.mesh": (Y, ""),
@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--names")
     ap.add_argument("--md")
     ap.add_argument("--json")
+    ap.add_argument("--diff", help="feature_diff.json from the pixel sweep: adds a column with the skeletons that show a pixel difference")
     a = ap.parse_args()
     cats = {}
     if a.names:
@@ -107,7 +108,9 @@ def main():
     for f in sorted(use):
         s, note = support_of(f)
         rows.append({"feature": f, "skeletons": len(use[f]), "support": s, "note": note})
-    out = ["| feature | skeletons using it (of %d) | supported | note |" % total, "|---|---:|---|---|"]
+    diff = json.load(open(a.diff))["rows"] if a.diff else {}
+    head = "| feature | skeletons using it (of %d) | supported | note |" % total
+    out = [head + (" with a pixel difference |" if diff else ""), "|---|---:|---|---|" + ("---:|" if diff else "")]
     for title, prefix in GROUPS:
         for r in rows:
             f = r["feature"]
@@ -116,7 +119,7 @@ def main():
                 continue
             if f in ("animation", "bone", "slot", "skin", "constraint.ik.two_bone") and False:
                 continue
-            out.append("| `%s` | %d | %s | %s |" % (f, r["skeletons"], r["support"], r["note"]))
+            out.append("| `%s` | %d | %s | %s |%s" % (f, r["skeletons"], r["support"], r["note"], (" %d |" % diff[f][1]) if f in diff else ("" if not diff else " |")))
     for u, l in unsupported.items():
         out.append("| loader reports: %s | %d | partly | %s |" % (u, len(l), ", ".join(sorted(l)[:8])))
     txt = "\n".join(out)

@@ -345,3 +345,30 @@ Confusion, tool friction and places where the work fought the architecture, as t
   for any change to `AnimationState`.
 - **The first guess (an unposed bone or a constraint target at the origin) was close but not the mechanism**: the bones were at setup, true, but the
   cause was a leaked attachment, not the bones. Reading the animation list of the skeleton (an attachment key with no matching hide key) found it.
+
+
+## render-check squad (tools/render-check)
+
+- The stand-in's API is not the real Spine API: no `SpineSlot.get_attachment()` object, no `set_attachment(obj)`, `SpineBone` has no
+  `get_data().get_bone_name()`, `SpineSlotData` has no blend accessor. A script written for the game's runtime runs on ours with
+  runtime errors that print and return null, not a failure. The harness hides it behind `has_method` helpers; a one-line "same
+  surface as the game's bindings" test would have found it. The game's own surface is only the `SpineMethods` lists in
+  `MegaCrit.Sts2.Core.Bindings.MegaSpine`, which makes a surface check cheap.
+- The reference runtime aborts the whole process on input it dislikes: `SpineSkeleton.set_to_setup_pose()` before the first
+  `update_skeleton()` ("Index 4294967295 out of bounds"), a bezier curve with too few handles in a skeleton file (segfault in the
+  extension), and `get_bounds()` on nothing returns FLT_MAX / -inf. Godot's stdout is buffered and lost on a crash: trace with
+  `printerr`, and use absolute paths in `RC_*` variables (a relative `FileAccess` path silently reads nothing).
+- spine-godot loads skeleton JSON only from `*.spine-json` and binary from `*.skel`; the stand-in's JSON loader has no transform,
+  path or physics constraints and no 4.2 constraint timelines. Synthetic rigs therefore needed a binary writer
+  (`synth/skelbin.py`, about 350 lines, checked by the reference reading it).
+- The header bounds of a skeleton (`res.get_x()...`) do not contain what the stray Phrog worm draws (it lies above them); a frame
+  fitted to them cuts it off. The view must come from the union of the reference's runtime bounds.
+- Lavapipe processes hang at exit when a dozen run at once (the work is done and written, the process never leaves): a sentinel
+  file plus a kill after a few seconds took a full sweep from 14 minutes to 40 seconds. `pkill -f` and `pgrep -f` patterns appear in
+  their own command lines; use `[x]` brackets or pids.
+- Animation names contain `/` (`tracks/writhe`, `_ignore/buff1`): they cannot be file names and are overlays for track 1, not
+  animations for track 0. 372 renders went missing silently until the sweep counted them.
+- `rm -rf dir/*` and `scons` were not in the tool shell's allowlist / PATH; a venv under `output/render-check/venv` holds scons,
+  numpy, pillow and opencv.
+- Reading the 14-minute first full sweep as a hang took too long because the progress was invisible; `sweep.py` now reruns what a
+  crashed chunk dropped and prints how many.
