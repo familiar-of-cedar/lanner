@@ -67,3 +67,28 @@ Things that cost time or fought the tools while working. Newest last.
 - A Steam session start rewrites `remotecache.vdf` with the same bytes and a new file time, so a manifest that records
   times differs in one line after any session; put the time back from the backup copy (`cp -a`) before the last compare.
 - `diff` is not usable in this zsh setup ("function definition file not found"); use `cmp` or python.
+
+## Lab 7 (Direct to the main menu and a fight)
+
+- `DirectLaunchActivity` refused with "The direct-engine experiment is off" although the switch read On: experiments are frozen
+  when a session starts (`Experiments.on` reads the session's set), so the switch has to be On before the Steam session that will
+  hold the proxy is started. Two refused launches, each leaving a waiting proxy that Steam tracked as the game until `--stop`.
+- Bringing Lanner's main activity to the front while the session sits in picture-in-picture suspends the session (phase
+  SUSPENDED); `guest` then times out after 70 s. `droiddeckctl resume` brings it back.
+- `steam-init-probe` needs the shim's path as its argument (`steam-init-probe <libsteam_api.so>`); the checklist's line omits it.
+- The game's Steam session is drawn as a picture-in-picture window over the bottom right of Direct's screen, on top of the
+  enemy and End Turn. It can be dragged (`input swipe` from its middle to the top left) but comes back at every launch.
+- With Steam initialised the on-screen pad does nothing in the game (A held 300 ms, flicks on the swipe pad; main menu and
+  fight), although `DirectPad` logs "connected as joypad 15". Touch works everywhere, so the fight is driven by touch with
+  `direct_on_screen_pad false` (the pad's tiles otherwise eat the touches under them).
+- Save and Quit hangs the game on the way back to the main menu (2 of 2): the last frame is a nearly black menu, every thread
+  sleeps, `--print-fps` stops. A fight therefore cannot be repeated inside one launch and the bench's screen mode cannot run;
+  `tools/bench/direct_fight.py` starts the game once per fight and kills the engine afterwards.
+- `dumpsys SurfaceFlinger --latency <layer>` returns only the refresh period while the game is hung, which looked like a
+  broken layer name for ten minutes. It works while frames are presented.
+- The rootfs shell of `droiddeckctl native` cannot read `/proc/<pid of :direct>` (it can `kill` it); thread states came from
+  `adb shell ps -T`.
+- The health-bar reader has to cope with the numbers drawn over the bar: "last red pixel" read the numbers' outline (0.607)
+  when the bar had shrunk to its left (0.311).
+- The phone heats much faster than on the container path: 30 C to 40 C (thermal status 2) in 25 minutes of menus and two fights
+  with the Steam session up behind Direct; cooling needs the session stopped.
