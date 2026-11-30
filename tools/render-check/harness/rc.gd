@@ -34,7 +34,11 @@ func _ready() -> void:
 		step = float(OS.get_environment("RC_STEP"))
 	if OS.get_environment("RC_PCK") != "":
 		ProjectSettings.load_resource_pack(OS.get_environment("RC_PCK"))
-	RenderingServer.set_default_clear_color(Color(0.5, 0.5, 0.5))
+	var clear := Color(0.5, 0.5, 0.5)
+	if OS.get_environment("RC_CLEAR") != "":
+		var c := OS.get_environment("RC_CLEAR").split(",")
+		clear = Color(float(c[0]), float(c[1]), float(c[2]))
+	RenderingServer.set_default_clear_color(clear)
 	if mode == "render":
 		await _run_render()
 	else:
@@ -210,6 +214,26 @@ func _run_dump() -> void:
 					_advance(sp, target - t)
 					t = target
 				_emit(_state(sp, {"k": key, "sc": "anim", "a": a[0], "t": _round(t)}, slotb))
+		# Multi-track overlays: animations the game plays on track 1 over the main loop (named tracks/...).
+		var base := ""
+		for a in anims:
+			if not a[0].contains("tracks/") and (base == "" or a[0] == "idle_loop"):
+				base = a[0]
+		for a in anims:
+			if base != "" and a[0].contains("tracks/"):
+				var dur2: float = max(a[1], step)
+				sk.set_to_setup_pose()
+				st.clear_tracks()
+				st.set_animation(base, true, 0)
+				st.set_animation(a[0], true, 1)
+				sp.update_skeleton(0.0)
+				var t2 := 0.0
+				for m in [0.0, 0.5, 0.999]:
+					var target2: float = snappedf(m * dur2, step)
+					if target2 > t2 + step * 0.5:
+						_advance(sp, target2 - t2)
+						t2 = target2
+					_emit(_state(sp, {"k": key, "sc": "overlay", "a": base, "b": a[0], "t": _round(t2)}, slotb))
 		if pairs:
 			for a in anims:
 				for b in anims:
@@ -230,7 +254,7 @@ func _run_dump() -> void:
 
 func _done() -> void:
 	# Sentinel for sweep.py: lavapipe processes sometimes hang in teardown when many run at once.
-	var f := FileAccess.open(OS.get_environment("RC_OUT").trim_suffix("/") + ".done", FileAccess.WRITE)
+	var f := FileAccess.open(OS.get_environment("RC_DONE"), FileAccess.WRITE)
 	if f:
 		f.store_line("ok")
 		f.close()
@@ -272,20 +296,36 @@ func _run_render() -> void:
 				dur_a = a.get_duration()
 			if a.get_name() == an_b:
 				dur_b = a.get_duration()
-		if an_a != "-" and an_a != "setup":
+		if an_a.contains("tracks/"):
+			# An overlay: the game plays it on track 1 over the main loop.
+			var base := ""
+			for a2 in res.get_animations():
+				if not a2.get_name().contains("tracks/") and (base == "" or a2.get_name() == "idle_loop"):
+					base = a2.get_name()
+			if base != "":
+				st.set_animation(base, true, 0)
+			st.set_animation(an_a, true, 1)
+			sp.update_skeleton(0.0)
+		elif an_a != "-" and an_a != "setup":
 			st.set_animation(an_a, an_b == "-", 0)
 			sp.update_skeleton(0.0)
 			if an_b != "-":
 				_advance(sp, max(dur_a, step))
 				st.set_animation(an_b, true, 0)
-		# Fit view: fixed from the data's own bounds so both engines use the same scale and centre.
-		var bx: float = res.get_x()
-		var by: float = res.get_y()
-		var bw: float = max(res.get_width(), 1.0)
-		var bh: float = max(res.get_height(), 1.0)
-		var sc: float = min(size.x * 0.8 / bw, size.y * 0.8 / bh)
+		# Fit view: a canvas-space rectangle from the job (columns 6 to 9), else the data's own bounds. Both engines
+		# get the same rectangle, so a piece drawn outside the reference's bounds is still inside the frame.
+		var rx: float = res.get_x()
+		var ry: float = -(res.get_y() + res.get_height())
+		var rw: float = max(res.get_width(), 1.0)
+		var rh: float = max(res.get_height(), 1.0)
+		if j.size() >= 9:
+			rx = float(j[5])
+			ry = float(j[6])
+			rw = max(float(j[7]), 1.0)
+			rh = max(float(j[8]), 1.0)
+		var sc: float = min(size.x * 0.94 / rw, size.y * 0.94 / rh)
 		sp.scale = Vector2(sc, sc)
-		sp.position = size * 0.5 - Vector2(bx + bw * 0.5, -(by + bh * 0.5)) * sc
+		sp.position = size * 0.5 - Vector2(rx + rw * 0.5, ry + rh * 0.5) * sc
 		_advance(sp, secs)
 		sp.update_skeleton(0.0)
 		await RenderingServer.frame_post_draw

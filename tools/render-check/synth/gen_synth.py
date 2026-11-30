@@ -227,6 +227,14 @@ def build():
     R["timeline_curves_split_channels"] = skeleton(bones, slots, att, an)
 
     # ---- constraints ----
+    bones = [{"name": "root"}, {"name": "s", "parent": "root", "length": 40, "x": 0}]
+    slots = [{"name": "q", "bone": "s", "attachment": "sq"}]
+    att = {"q": {"sq": region("sq", 40, 40, 20, 0)}}
+    an = {"split": {"bones": {"s": {"translatex": [{"time": 0, "value": 0}, {"time": 1, "value": 30}], "translatey": [{"time": 0, "value": 0}, {"time": 1, "value": -20}],
+                                      "scalex": [{"time": 0, "value": 1}, {"time": 1, "value": 1.5}], "scaley": [{"time": 0, "value": 1}, {"time": 1, "value": 0.6}],
+                                      "shearx": [{"time": 0, "value": 0}, {"time": 1, "value": 25}], "sheary": [{"time": 0, "value": 0}, {"time": 1, "value": -15}]}}}}
+    R["timeline_split_channels"] = skeleton(bones, slots, att, an)
+
     def two_bone(name_extra, ik_props, tx=60, ty=40, anim_target=True):
         bones = [{"name": "root"}, {"name": "u", "parent": "root", "length": 60, "x": -50, "y": -10}, {"name": "l", "parent": "u", "length": 60, "x": 60},
                  {"name": "tgt", "parent": "root", "x": tx, "y": ty}]
@@ -266,7 +274,9 @@ def build():
                                   "vertices": [-80, 0, -60, 40, -40, 60, -20, 20, 0, 0, 20, -40, 40, -50, 60, -30, 80, 0]}},
                **{"s%d" % i: {"bar": region("bar", 25, 10, 12, 0)} for i in range(4)}}
         pc = {"name": "pc", "bones": ["p0", "p1", "p2", "p3"], "target": "path", "positionMode": pm, "spacingMode": sm, "rotateMode": rm, "position": 0.0 if pm == "percent" else 0, "spacing": 0.2 if sm == "percent" else (25 if sm in ("fixed", "length") else 1)}
-        an = {"slide": {"path": {"pc": {"position": [{"time": 0, "value": 0.0 if pm == "percent" else 0}, {"time": 2, "value": 0.4 if pm == "percent" else 60}]}}}}
+        an = {"slide": {"path": {"pc": {"position": [{"time": 0, "value": 0.0 if pm == "percent" else 0}, {"time": 2, "value": 0.4 if pm == "percent" else 60}]}}},
+              "mixspace": {"path": {"pc": {"mix": [{"time": 0, "mixRotate": 1, "mixX": 1, "mixY": 1}, {"time": 1, "mixRotate": 0.4, "mixX": 0.6, "mixY": 1}],
+                                           "spacing": [{"time": 0, "value": 0.2 if sm == "percent" else (25 if sm in ("fixed", "length") else 1)}, {"time": 1, "value": 0.3 if sm == "percent" else (40 if sm in ("fixed", "length") else 1.5)}]}}}}
         R["constraint_path_%s_%s_%s" % (pm, sm, rm)] = skeleton(bones, slots, att, an, extra={"path": [pc]})
     # physics: rest, driven by a moving parent
     bones = [{"name": "root"}, {"name": "carrier", "parent": "root", "x": 0, "y": -40}, {"name": "tail", "parent": "carrier", "length": 60, "x": 0, "y": 0, "rotation": 90}]
@@ -274,14 +284,19 @@ def build():
     att = {"st": {"bar": region("bar", 60, 10, 30, 0)}}
     ph = {"name": "ph", "bone": "tail", "rotate": 1, "x": 0, "y": 0, "inertia": 0.5, "strength": 80, "damping": 0.6, "mass": 1, "mix": 1, "fps": 60}
     an = {"shake": {"bones": {"carrier": {"translate": [{"time": 0, "x": -40, "y": 0}, {"time": 0.5, "x": 40, "y": 0}, {"time": 1, "x": -40, "y": 0}, {"time": 1.5, "x": 0, "y": 0}]}}},
-          "rest": {"bones": {"carrier": {"rotate": [{"time": 0, "value": 0}]}}}}
+          "rest": {"bones": {"carrier": {"rotate": [{"time": 0, "value": 0}]}}},
+          "mixwind": {"physics": {"ph": {"mix": [{"time": 0, "value": 1}, {"time": 1, "value": 0.3}], "wind": [{"time": 0, "value": 0}, {"time": 1, "value": 20}],
+                                         "inertia": [{"time": 0, "value": 0.5}, {"time": 1, "value": 0.9}]}},
+                      "bones": {"carrier": {"translate": [{"time": 0, "x": -40, "y": 0}, {"time": 1, "x": 40, "y": 0}]}}}}
     R["constraint_physics"] = skeleton(bones, slots, att, an, extra={"physics": [ph]})
     # skins and skin-required bones
     bones = [{"name": "root"}, {"name": "extra", "parent": "root", "x": 40, "skin": True, "length": 20}]
     slots = [{"name": "s", "bone": "root", "attachment": "sq"}, {"name": "e", "bone": "extra", "attachment": "sq"}]
     skins = [{"name": "default", "attachments": {"s": {"sq": region("sq", 50, 50, -30)}, "e": {"sq": region("sq", 40, 40, 0)}}},
-             {"name": "alt", "bones": ["extra"], "attachments": {"s": {"sq": region("ball", 50, 50, -30)}}}]
-    d = skeleton(bones, slots, {}, {"a": {"bones": {"extra": {"rotate": [{"time": 0, "value": 0}, {"time": 1, "value": 90}]}}}})
+             {"name": "alt", "bones": ["extra"], "ik": ["skik"], "attachments": {"s": {"sq": region("ball", 50, 50, -30)}}}]
+    bones.append({"name": "aim", "parent": "root", "x": 40, "y": 60})
+    d = skeleton(bones, slots, {}, {"a": {"bones": {"extra": {"rotate": [{"time": 0, "value": 0}, {"time": 1, "value": 90}]}}}},
+                 extra={"ik": [{"name": "skik", "bones": ["extra"], "target": "aim", "skin": True}]})
     d["skins"] = skins
     R["skins_skin_required_bone"] = d
 

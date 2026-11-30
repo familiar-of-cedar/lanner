@@ -49,12 +49,15 @@ def rect_delta(a, b):
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[0] + a[2] - b[0] - b[2]), abs(a[1] + a[3] - b[1] - b[3]))
 
 
-def label(k):
+def label(k, dur=None):
     sc, a, b, t = k
     if sc == "pair":
         return "%s -> %s" % (a, b)
+    if sc == "overlay":
+        return "%s over %s @%ss" % (b, a, t)
     if sc == "anim":
-        return "%s @%ss" % (a, t)
+        # A sample beyond the animation's end is the loop wrapping round (what an idle animation does every cycle).
+        return "%s @%ss%s" % (a, t, " (wrap)" if dur and t and t > dur * 1.001 else "")
     return sc
 
 
@@ -65,11 +68,12 @@ def compare_skeleton(key, mr, mo, rr, ro, px):
     bones, slots = mr["bones"], mr["slots"]
     if mr["bones"] != mo["bones"] or mr["slots"] != mo["slots"]:
         out.append(dict(kind="DATA", key=key, what="bone or slot names differ between the two loaders", sev=999.0))
+    durs = {n: d for n, d in mr.get("anims", [])}
     for k, a in rr.items():
         b = ro.get(k)
         if b is None:
             continue
-        where = label(k)
+        where = label(k, durs.get(k[1]))
         for i, (x, y) in enumerate(zip(a["slots"], b["slots"])):
             if x[0] != y[0]:
                 ex = None
@@ -171,8 +175,9 @@ def main():
     if a.baseline and os.path.exists(a.baseline):
         known = set(json.load(open(a.baseline)))
     def ident(x):
-        # A finding is identified without its numbers, so a baseline survives small drifts.
-        return "|".join(str(x.get(c, "")) for c in ("kind", "key", "slot", "bone", "what", "anim"))
+        # A finding is identified without its numbers, so a baseline survives small drifts. Samples of one
+        # skeleton / slot / bone group together; transitions (A -> B) group by slot, not by pair.
+        return "|".join(str(x.get(c, "")) for c in ("kind", "key", "slot", "bone", "what", "anim") ) + ("|T" if " -> " in str(x.get("where", "")) else "")
     for x in findings:
         x["id"] = ident(x)
         x["new"] = x["id"] not in known
@@ -182,18 +187,37 @@ def main():
     for x in findings:
         by_skel[x["key"]][x["kind"]] += 1
     new = [x for x in findings if x["new"]]
+    # Groups: one row per (kind, skeleton, slot / bone / quantity), the worst example and how many samples show it.
+    groups = {}
+    for x in findings:
+        g = groups.setdefault(x["id"], dict(x, count=0, scenarios=set(), new=False))
+        g["count"] += 1
+        g["new"] = g["new"] or x["new"]
+        w_ = str(x.get("where", ""))
+        g["scenarios"].add("transition" if " -> " in w_ else ("wrap" if "(wrap)" in w_ else "single"))
+        if x["sev"] > g["sev"]:
+            for k, v in x.items():
+                if k not in ("count", "scenarios"):
+                    g[k] = v
+    glist = sorted(groups.values(), key=lambda g: -g["sev"])
+    for g in glist:
+        g["scenarios"] = sorted(g["scenarios"])
     summary = {"skeletons_compared": len(mr) - len(incomplete), "incomplete": incomplete, "findings": len(findings), "new_findings": len(new),
+               "groups": len(glist), "new_groups": sum(1 for g in glist if g["new"]),
                "by_kind": dict(by_kind), "skeletons_with_findings": len(by_skel), "tolerance_px_at_600": a.px,
-               "worst": [{k: v for k, v in x.items() if k != "sb"} for x in findings[:a.top]]}
+               "groups_by_kind": dict(collections.Counter(g["kind"] for g in glist)),
+               "worst": [{k: v for k, v in g.items() if k not in ("sb",)} for g in glist[:a.top]]}
     if a.summary:
-        json.dump(summary, open(a.summary, "w"), indent=1)
-        json.dump([x["id"] for x in findings], open(os.path.splitext(a.summary)[0] + ".ids.json", "w"))
-    lines = ["# render-check report", "", "compared %d skeletons; %d findings (%d not in the baseline); by kind: %s" % (
-        summary["skeletons_compared"], len(findings), len(new), dict(by_kind)), "", "incomplete: %s" % (incomplete or "none"), "",
-        "## Worst first", "", "| severity | kind | skeleton | where | detail |", "|---:|---|---|---|---|"]
-    for x in findings[:a.top]:
-        det = {k: v for k, v in x.items() if k not in ("kind", "key", "where", "sev", "id", "new", "sb")}
-        lines.append("| %.1f | %s | %s | %s | %s |" % (x["sev"], x["kind"], x["key"], x.get("where", x.get("anim", "")), json.dumps(det)[:200]))
+        json.dump(summary, open(a.summary, "w"), indent=1, default=list)
+        json.dump(sorted(groups), open(os.path.splitext(a.summary)[0] + ".ids.json", "w"))
+    lines = ["# render-check report", "", "compared %d skeletons; %d findings in %d groups (%d groups not in the baseline); findings by kind: %s" % (
+        summary["skeletons_compared"], len(findings), len(glist), summary["new_groups"], dict(by_kind)), "", "incomplete: %s" % (incomplete or "none"), "",
+        "Severity is the distance as px at 600 (see the header of compare.py); 999 = a piece shown or hidden (attachment, slot bounds).", "",
+        "## Worst groups first", "", "| severity | kind | skeleton | what | samples | detail |", "|---:|---|---|---|---:|---|"]
+    for g in glist[:a.top]:
+        what = g.get("slot") or g.get("bone") or g.get("what") or g.get("anim") or ""
+        det = {k: v for k, v in g.items() if k not in ("kind", "key", "where", "sev", "id", "new", "sb", "count", "scenarios", "slot", "bone", "what", "anim")}
+        lines.append("| %.1f | %s | %s | %s (e.g. %s) | %d | %s |" % (g["sev"], g["kind"], g["key"], what, g.get("where", ""), g["count"], json.dumps(det)[:160]))
     lines += ["", "## Skeletons by number of findings", "", "| skeleton | findings |", "|---|---|"]
     for k, c in sorted(by_skel.items(), key=lambda kv: -sum(kv[1].values()))[:60]:
         lines.append("| %s | %s |" % (k, dict(c)))

@@ -13,7 +13,9 @@
 #include <time.h>
 #endif
 #include "core/templates/hash_set.h"
+#include "core/io/image.h"
 #include "scene/resources/canvas_item_material.h"
+#include "scene/resources/image_texture.h"
 #include "servers/rendering_server.h"
 
 namespace {
@@ -219,6 +221,13 @@ Error SpineAtlasResource::parse(const String &p_text, const String &p_source_pat
 		Ref<Texture2D> tex;
 		if (ResourceLoader::exists(path)) {
 			tex = ResourceLoader::load(path);
+		}
+		if (tex.is_null() && FileAccess::exists(path)) {
+			// A page that is a plain image file next to the atlas, not an imported resource (the render-check's synthetic rigs).
+			Ref<Image> img = Image::load_from_file(path);
+			if (img.is_valid() && !img->is_empty()) {
+				tex = ImageTexture::create_from_image(img);
+			}
 		}
 		if (tex.is_null()) {
 			warn_once("atlas page not loadable: " + path);

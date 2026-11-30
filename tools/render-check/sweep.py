@@ -44,27 +44,34 @@ def lvp():
     return c[0] if c else ""
 
 
-def cmd_for(kind, proj):
+def size_args():
+    return ["--resolution", os.environ["RC_SIZE"] + "x" + os.environ["RC_SIZE"]] if os.environ.get("RC_SIZE") else []
+
+
+def cmd_for(kind, proj, mode="dump"):
     if kind == "ref":
         # The stock engine with the game's extension; the extension's own renderer path is GL (compatibility).
-        return [REF_BIN, "--path", proj, "--headless"] if os.environ.get("RC_MODE") != "render" else \
-            ["xvfb-run", "-a", REF_BIN, "--path", proj, "--rendering-method", os.environ.get("RC_REF_METHOD", "gl_compatibility")]
-    return ["xvfb-run", "-a", OWN_BIN, "--path", proj, "--rendering-method", "mobile", "--rendering-driver", "vulkan"]
+        # Dumps need no renderer. Renders use the same renderer as ours (mobile / Vulkan on lavapipe) so that the
+        # remaining differences are the stand-in's, not the renderer's.
+        return [REF_BIN, "--path", proj, "--headless"] if mode != "render" else \
+            ["xvfb-run", "-a", REF_BIN, "--path", proj, "--rendering-method", "mobile", "--rendering-driver", "vulkan"] + size_args()
+    return ["xvfb-run", "-a", OWN_BIN, "--path", proj, "--rendering-method", "mobile", "--rendering-driver", "vulkan"] + size_args()
 
 
 def run_one(kind, proj, env_extra, log):
     env = dict(os.environ, **env_extra)
-    if kind == "own":
-        env["VK_ICD_FILENAMES"] = lvp()
+    env["VK_ICD_FILENAMES"] = lvp()  # never the desktop's GPU: it is shared with live services
+    env["RC_MODE"] = env_extra.get("RC_MODE", "dump")
     if os.path.exists(os.path.join(GAME, "SlayTheSpire2.pck")) and "RC_PCK" not in env_extra:
         env["RC_PCK"] = os.path.join(GAME, "SlayTheSpire2.pck")
-    sentinel = env_extra.get("RC_OUT", "") + ".done"
+    sentinel = log + ".done"
+    env["RC_DONE"] = sentinel
     if os.path.exists(sentinel):
         os.remove(sentinel)
     limit = int(os.environ.get("RC_TIMEOUT", "1800"))
     t0 = time.time()
     with open(log, "w") as lf:
-        p = subprocess.Popen(cmd_for(kind, proj), env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+        p = subprocess.Popen(cmd_for(kind, proj, env["RC_MODE"]), env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
         while p.poll() is None:
             time.sleep(0.3)
             if os.path.exists(sentinel):
@@ -146,20 +153,54 @@ def dump(a):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def extract(a):
+    """List the pack's skeleton resources and write its raw skeleton files (for the census) under a.out."""
+    d = os.path.join(WORK, "proj-extract")
+    os.makedirs(os.path.join(d, ".godot"), exist_ok=True)
+    for f in ("project.godot", "l.gd", "l.tscn"):
+        shutil.copyfile(os.path.join(HERE, "extract", f), os.path.join(d, f))
+    lib = os.path.join(GAME, "libspine_godot.linux.template_release.x86_64.so")
+    open(os.path.join(d, "spine.gdextension"), "w").write('[configuration]\nentry_symbol = "spine_godot_library_init"\ncompatibility_minimum = "4.1"\n[libraries]\nlinux.release.x86_64 = "%s"\nlinux.debug.x86_64 = "%s"\n' % (lib, lib))
+    open(os.path.join(d, ".godot", "extension_list.cfg"), "w").write("res://spine.gdextension\n")
+    os.makedirs(a.out, exist_ok=True)
+    env = dict(os.environ, RC_PCK=os.path.join(GAME, "SlayTheSpire2.pck"), RC_OUT=a.out)
+    subprocess.run([REF_BIN, "--path", d, "--headless"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+    print("extracted ->", a.out)
+
+
 def render(a):
     os.makedirs(a.out, exist_ok=True)
     jobs = [l for l in open(a.jobs) if l.strip()]
+
+    def jname(l):
+        c = l.rstrip("\n").split("\t")
+        return c[4] if len(c) > 4 else "%s__%s__%s__%s" % (c[0], c[1], c[2], c[3])
+
     for kind in a.engines.split(","):
         proj = project(kind)
         tmp = tempfile.mkdtemp(prefix="rcr-")
-        futs = []
+        outd = os.path.join(a.out, kind)
+        os.makedirs(outd, exist_ok=True)
+
+        def go(lines, tag):
+            jf = os.path.join(tmp, "jobs%s.tsv" % tag)
+            open(jf, "w").write("".join(lines))
+            env = {"RC_LIST": a.list, "RC_JOBS": jf, "RC_OUT": outd, "RC_MODE": "render"}
+            return run_one(kind, proj, env, os.path.join(tmp, "log%s.txt" % tag))
+
         with cf.ThreadPoolExecutor(JOBS) as ex:
-            for i, ch in enumerate(chunks(jobs, JOBS)):
-                jf = os.path.join(tmp, "jobs%d.tsv" % i)
-                open(jf, "w").write("".join(ch))
-                env = {"RC_LIST": a.list, "RC_JOBS": jf, "RC_OUT": os.path.join(a.out, kind), "RC_MODE": "render"}
-                futs.append(ex.submit(run_one, kind, proj, env, os.path.join(tmp, "log%d.txt" % i)))
-        print(kind, "render exit codes", [f.result() for f in futs], "->", os.path.join(a.out, kind), flush=True)
+            codes = [f.result() for f in [ex.submit(go, ch, str(i)) for i, ch in enumerate(chunks(jobs, JOBS))]]
+        # A skeleton that kills the engine takes the rest of its chunk with it: run what is missing in small batches,
+        # and the one that still fails alone is reported, not retried.
+        for rnd in range(3):
+            missing = [l for l in jobs if not os.path.exists(os.path.join(outd, jname(l) + ".png"))]
+            if not missing:
+                break
+            size = max(1, len(missing) // JOBS) if rnd == 0 else 1
+            with cf.ThreadPoolExecutor(JOBS) as ex:
+                list(ex.map(lambda ib: go(ib[1], "m%d_%d" % (rnd, ib[0])), enumerate([missing[i:i + size] for i in range(0, len(missing), size)])))
+        left = [jname(l) for l in jobs if not os.path.exists(os.path.join(outd, jname(l) + ".png"))]
+        print(kind, "render exit codes", codes, "->", outd, "; not rendered:", len(left), left[:8], flush=True)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -178,5 +219,7 @@ if __name__ == "__main__":
     r.add_argument("--jobs", required=True)
     r.add_argument("--out", required=True)
     r.add_argument("--engines", default="ref,own")
+    e = sub.add_parser("extract")
+    e.add_argument("--out", required=True)
     a = ap.parse_args()
-    {"dump": dump, "render": render}[a.cmd](a)
+    {"dump": dump, "render": render, "extract": extract}[a.cmd](a)

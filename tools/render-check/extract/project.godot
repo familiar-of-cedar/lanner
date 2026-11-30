@@ -1,0 +1,6 @@
+config_version=5
+[application]
+config/name="rcl"
+run/main_scene="res://l.tscn"
+[rendering]
+renderer/rendering_method="gl_compatibility"
