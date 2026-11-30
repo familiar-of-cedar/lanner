@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import types
@@ -79,6 +80,9 @@ class Phone:
         self.settings_with_session = True
         self.calls: list[tuple] = []
         self.frames_t0 = None
+        self.batches: list[list[str]] = []
+        self.waits: list[str] = []
+        self.gap_s, self.drop_cards, self.wait_reaches = 0.09, False, True
 
     def ms(self) -> int:
         return int(self.clock.now * 1000)
@@ -160,6 +164,15 @@ class Phone:
 
     def shell(self, script: str) -> dict:
         ok = lambda text: {"ok": True, "exitCode": 0, "stdout": {"text": text}, "stderr": {"text": ""}}
+        if "grep -c 'playing card'" in script or "grep -c 'performing move'" in script:
+            # the batched driver's two scripts: the counts, and the wait that ends as soon as a count is reached
+            if script.startswith("echo n "):
+                return ok(f"n playing_card {self.cards}\nn performing_move {self.moves}\n")
+            self.waits.append(script)
+            want = int(re.search(r"-lt (\d+)", script).group(1))
+            have = self.cards if "'playing card'" in script.split("-lt")[0] else self.moves
+            self.clock.now += 0.2
+            return ok(f"count {max(have, want) if self.wait_reaches else have} t {int(self.clock.now * 1e9)}\n")
         if "frame split" in script:
             return ok(f"{self.ms() // 10000 % 1000}\n{self.cards}\n{self.moves}\n")
         target = script.split("T=")[1].split(";")[0]
@@ -176,8 +189,39 @@ class Phone:
         self.files[target] = self.files.pop(target + ".bench-orig")
         return ok(f"{digest(self.files[target])}  {target}\n")
 
+    def batch(self, script: str) -> str:
+        """The batched driver's one adb shell: every agent broadcast in it, answered as the real agent would."""
+        import base64
+        requests = [json.loads(base64.b64decode(text)) for text in re.findall(r"--es request (\S+)", script)]
+        ids = re.findall(r"--es id (\S+)", script)
+        buttons = [request["button"] for request in requests]
+        self.batches.append(buttons)
+        out = []
+        for _ in buttons:
+            out.append(f"T0 {int(self.clock.now * 1e9)}")
+            self.clock.now += 0.06
+            out.append(f"T1 {int(self.clock.now * 1e9)}")
+            self.clock.now += self.gap_s
+        if self.screen == "fight" and self.step < len(SCRIPT["steps"]):
+            i = 0
+            while i < len(buttons):
+                step = SCRIPT["steps"][self.step]
+                assert step["pads"] == buttons[i:i + len(step["pads"])], (self.step, buttons[i:])
+                self.hp = step.get("expect_enemy_hp", self.hp)
+                self.cards += step["kind"] == "card" and not self.drop_cards
+                self.moves += step["kind"] == "end_turn"
+                self.step += 1
+                i += len(step["pads"])
+        else:
+            for button in buttons:
+                self.pads([button])
+        out += [f"A {{\"ok\":true,\"id\":\"{call_id}\"}}" for call_id in ids]
+        return "\n".join(out) + "\n"
+
     def sh(self, script: str) -> str:
         self.clock.now += 0.01
+        if "AGENT_CALL" in script:
+            return self.batch(script)
         if script.startswith("date +%s%N"):
             return str(int(self.clock.now * 1e9))
         if script.startswith("date '+%F %T'"):

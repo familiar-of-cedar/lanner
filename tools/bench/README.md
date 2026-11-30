@@ -34,6 +34,24 @@ A full fight arm takes about 7 minutes (8 on Proton), a menu arm about 9. The ex
 one; an aborted run still stops the session, pulls the logs, restores the switches and writes `summary.json`
 (`ok: false`, `failure`), but adds no row to `RESULTS.md`.
 
+## Batched driver
+
+    tools/bench/run.py --mode screen --scenario fight --path native --route bridge --driver batched --name batch-1
+    tools/bench/run.py --mode confirm --scenario fight --path native --route bridge --a "driver:stepwise" --b "driver:batched gap:120" --name ab-driver
+
+| Option | Meaning |
+|---|---|
+| `--driver stepwise\|batched` | stepwise: one press, a fixed wait, a check (lab 4; the control). batched: one input sequence per turn, then waits on the game's log (`playing card`, `performing move`) and on the hand |
+| `--burst-gap-ms N` | ms between two presses of a turn (default 150; the range of a quick player is 80 to 250) |
+| `--press-hold-ms N` | how long the agent holds each press (80) |
+| `--pair-gap-ms N`, `--end-gap-ms N` | the gap between a card's two A presses, and before End Turn (default `--burst-gap-ms`) |
+| `--burst-wait-s N` | the most to wait for the game to log a turn's cards (20) |
+
+`tools/bench/batchlib.py` has the pure parts (turns, timelines, the shell script, the on-device log wait, burst metrics) and is
+tested with a fake phone in `tools/tests/test_bench_batch.py`. `tools/bench/desktop/input_engine.sh` measures the smallest press
+and gap the game's own input code accepts, on the desktop engine without Steam (local only; needs the installed game).
+`direct_fight.py --driver batched --burst-gap-ms N --drag-ms N` does the same for Lanner Direct with touch gestures.
+
 ## Screen mode
 
     tools/bench/run.py --mode screen --scenario fight --path native --route bridge --name screen-1

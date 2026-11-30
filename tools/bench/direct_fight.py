@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import batchlib  # noqa: E402
 import benchlib  # noqa: E402
 import direct_latency  # noqa: E402
 
@@ -50,6 +51,8 @@ BAR_Y, BAR_X0, BAR_X1 = 754, 1628, 1908
 DRAG_MS = 400
 TEXT_ZONE = (0.36, 0.64)
 TICK_MS = 1000.0 / 120.0
+GAME_LOG = f"{FILES}/direct/logs/godot.log"
+ENEMY_TAIL_S = 4.0   # batched: fixed wait after the enemy's move line until the next hand (no hand detector on this harness yet)
 
 
 def card(name, x, target, expect=None):
@@ -265,6 +268,77 @@ class Arm:
                 rows.append((parts[0][len("power.rails."):], float(parts[3]), float(parts[4]), int(parts[1]), int(parts[2])))
         return benchlib.rails_power(rows) if rows else None
 
+    def play_stepwise(self, index, steps, record):
+        for number, step in enumerate(STEPS):
+            done = self.swipe(*step["swipe"])
+            done_ms = self.to_phone(done)
+            entry = {"kind": step["kind"], "name": step["name"], "settle_ms": step["settle_ms"], "t_done_ms": done_ms,
+                     "t_first_sent_ms": done_ms - step["swipe"][4] - 150}
+            self.nap(step["settle_ms"] / 1000.0)
+            if step.get("expect_enemy_hp") is not None:
+                seen = self.enemy_hp(self.screen(f"f{index}-s{number:02d}"))
+                entry["enemy_hp"] = seen
+                if not self.hp_matches(seen, step["expect_enemy_hp"]):
+                    steps.append(entry)
+                    record["steps"] = steps
+                    raise Abort(f"fight {index} step {number} {step['name']}: enemy bar {seen}, expected {step['expect_enemy_hp']}")
+            steps.append(entry)
+
+    def turns(self):
+        """STEPS cut after every End Turn: [[step, ...], ...]."""
+        out, current = [], []
+        for step in STEPS:
+            current.append(step)
+            if step["kind"] == "end_turn":
+                out.append(current)
+                current = []
+        return out + ([current] if current else [])
+
+    def play_batched(self, index, steps, record):
+        """One `adb shell` a turn: every gesture of the turn started at its own offset, then wait for the game's own log
+        lines (the turn's cards, then the enemy's move), then a short fixed tail for the rest of the enemy's turn."""
+        ids = batchlib.CallIds("direct")
+        for number, group in enumerate(self.turns()):
+            swipes = [(step["kind"], (*step["swipe"][:4], self.args.drag_ms if step["kind"] == "card" else step["swipe"][4])) for step in group]
+            gestures = batchlib.turn_gestures(swipes, self.args.burst_gap_ms)
+            counts = batchlib.parse_counts(self.rootfs("native", batchlib.count_script(GAME_LOG)))
+            turn = batchlib.Turn(number, [{"kind": step["kind"], "pads": [], "expect_enemy_hp": step.get("expect_enemy_hp")} for step in group])
+            result = batchlib.BurstResult(turn=number, cards_expected=turn.cards)
+            try:
+                out = self.sh(batchlib.gestures_script(gestures), timeout=sum(g.dur_ms for g in gestures) / 1000.0 + len(gestures) * 2 + 30)
+                result.presses = batchlib.parse_gesture_output(out, gestures)
+            except batchlib.BurstError as problem:
+                raise Abort(f"fight {index} turn {number + 1}: {problem}") from problem
+            batchlib.wait_for_turn(self, turn, result, GAME_LOG, counts, batchlib.LOG_WAIT_S,
+                                   guest=lambda script, timeout=60: self.rootfs("native", script, timeout))
+            ready = None
+            hp = None
+            if result.timed_out is None and turn.end_step is not None:
+                self.nap(ENEMY_TAIL_S)
+                ready = self.phone_ms()
+                hp = self.enemy_hp(self.screen(f"f{index}-t{number:02d}"))
+            steps.extend(batchlib.burst_steps(turn, result, ready, hp))
+            record["bursts"].append(dict(result.__dict__))
+            self.log(f"fight {index} turn {number + 1}: cards logged {result.cards_logged}/{result.cards_expected}, enemy move {result.moves_logged}, "
+                     f"bar {hp}, gestures at {[p['t_sent_ms'] - result.presses[0]['t_sent_ms'] for p in result.presses]} ms")
+            if result.timed_out:
+                raise Abort(f"fight {index} turn {number + 1}: {result.timed_out}: a dropped gesture; raise --burst-gap-ms")
+            want = turn.expect_enemy_hp
+            if want is not None and not self.hp_matches(hp, want):
+                raise Abort(f"fight {index} turn {number + 1}: enemy bar {hp}, expected {want}")
+
+    def shell(self, script, timeout=120):
+        return self.sh(script, timeout)
+
+    def guest(self, script, timeout=30):
+        return self.rootfs("guest", script, timeout)
+
+    def now_ms(self):
+        return self.phone_ms()
+
+    def sleep(self, seconds, fixed=False):
+        self.nap(seconds)
+
     def fight(self, index):
         before = self.thermal()
         if not before["lanner_in_front"] or not before["powered"]:
@@ -305,20 +379,19 @@ class Arm:
         self.nap(1.5)
         start = self.phone_ms()
         steps = []
-        for number, step in enumerate(STEPS):
-            done = self.swipe(*step["swipe"])
-            done_ms = self.to_phone(done)
-            entry = {"kind": step["kind"], "name": step["name"], "settle_ms": step["settle_ms"], "t_done_ms": done_ms,
-                     "t_first_sent_ms": done_ms - step["swipe"][4] - 150}
-            self.nap(step["settle_ms"] / 1000.0)
-            if step.get("expect_enemy_hp") is not None:
-                seen = self.enemy_hp(self.screen(f"f{index}-s{number:02d}"))
-                entry["enemy_hp"] = seen
-                if not self.hp_matches(seen, step["expect_enemy_hp"]):
-                    steps.append(entry)
-                    record["steps"] = steps
-                    raise Abort(f"fight {index} step {number} {step['name']}: enemy bar {seen}, expected {step['expect_enemy_hp']}")
-            steps.append(entry)
+        if self.args.driver == "batched":
+            record["driver"] = {"name": "batched", "gap_ms": self.args.burst_gap_ms, "drag_ms": self.args.drag_ms,
+                                "transport": "input swipe, one background process per gesture, one adb round trip a turn",
+                                "wait": "the game's log (cards, then the enemy's move), then a fixed tail"}
+            record["bursts"] = []
+            try:
+                self.play_batched(index, steps, record)
+            except Abort:
+                record["steps"] = steps
+                raise
+        else:
+            record["driver"] = {"name": "stepwise"}
+            self.play_stepwise(index, steps, record)
         end = self.phone_ms()
         power = self.power_finish(f"f{index}", start) if self.args.with_power else None
         sf = self.sampler_stop(f"f{index}")
@@ -489,6 +562,10 @@ def main():
     parser.add_argument("--fight-region", default="0.535,0.62,0.03,0.11", help="run.py's: the hand, where the selected card rises")
     parser.add_argument("--max-thermal-status", type=int, default=3)
     parser.add_argument("--real-baseline", required=True, help="full manifest of the real save tree; compared after every fight")
+    parser.add_argument("--driver", choices=("stepwise", "batched"), default="stepwise",
+                        help="batched: a turn's gestures in one adb round trip, waits on the game's log (docs/bench/batched-driver.md)")
+    parser.add_argument("--burst-gap-ms", type=int, default=batchlib.DEFAULT_GAP_MS, help="batched: ms between the end of a gesture and the next one's start")
+    parser.add_argument("--drag-ms", type=int, default=DRAG_MS, help="batched: how long a card drag takes (the stepwise driver's 400)")
     parser.add_argument("--reanalyse", action="store_true")
     args = parser.parse_args()
     if args.reanalyse:

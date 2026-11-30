@@ -96,3 +96,25 @@ Things that cost time or fought the tools while working. Newest last.
   own `fps_limit` 60 from `settings.save`; lab 5's 120 was measured at the Steam error dialog, before settings load. The 120 arm
   needed `fps_limit` 120 in the copy's `settings.save` (put back afterwards).
 - `set -- $r` does not split in this zsh, so a "tap the switch" line silently did nothing; pass coordinates literally.
+
+## Bench: batched driver (squad "benchdrv", 2026-11-30)
+
+- The brief said the game's `--fast-mode`, `--seed`, `--scenario` and `--autoslay` options might give a deterministic fast bench.
+  They are dead code in the shipped game: `NGame.IsReleaseGame()` is `return true`, and both runners sit behind `!IsReleaseGame()`.
+  Found only by reading the decompiled startup path; the strings in the binary say nothing about that guard. Cost: an hour.
+  `--fast-mode` is also only read by those runners; the real setting is a user preference in `prefs.save`.
+- `project.binary` is not `project.godot`: the ECFG file has one record per setting, and Godot 4's Variant type ids are one
+  higher than Godot 3's from 21 on (Object 24, Dictionary 27, Array 28); a first reader taking the Godot 3 numbers read every
+  action as an empty list. The `ui_*` / `mega_*` actions have NO bindings in it at all (the game injects them itself), which
+  looks like "the file was stripped" until `NInputManager` is read.
+- The first desktop proof run quit the game: A is `ui_select`, and the game sits at its own Steam error dialog whose button A
+  presses. The probe uses X (`mega_top_panel`) for the series; same path, nothing activated.
+- `pad_engine.sh` needs `tools/linuxfs/overlay/...` next to `tools/direct` (compose.py imports `droiddeck-native-godot`); a bare
+  `git archive` of `tools/direct` fails with a FileNotFoundError that does not say so. `OUT must be outside the repository`
+  compares against the checkout's parent when the script is one directory shallower than the original.
+- The bench had no way to wait for the game: every wait was a time. The game's own log has `playing card` and `performing move`
+  lines but no turn-start line and no timestamps (`DROIDDECK_NATIVE_LOG_TIME` is a session env line nobody sets), so "next
+  turn" is a pixel read and per-card times need that env line. Lanner logs no input events at all, so the owner's real pace
+  could not be measured from his session (`latency.csv` holds 11 passive touch rows).
+- `grep` here is ugrep and `--include=*.kt` aborts the zsh command when nothing matches the glob; quote it or use `-r PATTERN dir`.
+- `gh issue view` hung for minutes in a Bash call that also listed files; run `gh` calls on their own.

@@ -718,10 +718,20 @@ def plan_change(current: dict | None, wanted: dict) -> tuple[str, list[str]]:
 
 def parse_arm(text: str) -> dict:
     """An arm of --mode confirm: words separated by spaces or commas. `tag` turns an experiment on, `-tag` off,
-    `KEY=VALUE` is a session env line, `path:native|proton` and `route:panvk|bridge|venus` replace --path/--route, `cap:N` sets the native frame cap."""
-    arm: dict = {"on": [], "off": [], "env": [], "path": None, "route": None, "cap": None}
+    `KEY=VALUE` is a session env line, `path:native|proton` and `route:panvk|bridge|venus` replace --path/--route, `cap:N` sets the native frame cap,
+    `driver:stepwise|batched`, `gap:MS` and `hold:MS` set the input driver (harness level: nothing restarts)."""
+    arm: dict = {"on": [], "off": [], "env": [], "path": None, "route": None, "cap": None, "driver": None, "gap": None, "hold": None}
     for word in re.split(r"[\s,]+", text.strip()):
         if not word:
+            continue
+        if word in ("driver:stepwise", "driver:batched"):
+            arm["driver"] = word[7:]
+            continue
+        if re.fullmatch(r"gap:[0-9]{2,4}", word):
+            arm["gap"] = int(word[4:])
+            continue
+        if re.fullmatch(r"hold:[0-9]{1,4}", word):
+            arm["hold"] = int(word[5:])
             continue
         if re.fullmatch(r"cap:[0-9]{2,3}", word):
             arm["cap"] = int(word[4:])

@@ -67,6 +67,22 @@ not reach it, so `droiddeckctl latency` cannot time it (lab 7: "press-to-screen:
 Stand-alone, with a Direct game in front: `tools/bench/direct_latency.py --serial S --out DIR --region 0.36,0.655,0.13,0.09
 --input pad:down --input pad:up --count 50`.
 
+### Batched driver (a turn as one input sequence)
+
+The stepwise driver presses, sleeps a fixed time, checks, and goes on: 45 of the 53 s of lab 4's scripted fight were fixed
+sleeps, while the game queues card plays by itself. `--driver batched` (run.py screen / confirm / full; `direct_fight.py`)
+sends a whole turn in one `adb shell` and waits for the game's own log lines and for the hand instead of for a time.
+Design, the game's input facts and the desktop proof: `docs/bench/batched-driver.md`.
+
+- Options: `--driver stepwise|batched` (default stepwise, the control), `--burst-gap-ms` (150), `--press-hold-ms` (80),
+  `--pair-gap-ms`, `--end-gap-ms`, `--burst-wait-s`; confirm arms take `driver:batched`, `gap:N`, `hold:N`.
+- Same presses in the same order (the stepwise script's own): same cards and target. A dropped input stops the arm with the
+  turn's burst record.
+- **The animation windows differ** (busy frames only; batched p99 is compared with batched p99, `--driver stepwise` stays the
+  control for lab 4's numbers).
+- Per burst, `rep["burst_metrics"]`: cards pressed against logged, real gaps, drain time, worst frame, first-use cards.
+- Needs Debugging tools and the native path for the log waits; otherwise it waits on pixels.
+
 ## Tickets
 
 A track asks for phone time by opening a GitHub issue on `familiar-of-cedar/lanner` with the label `lab-request`

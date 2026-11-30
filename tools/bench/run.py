@@ -22,6 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import batchlib  # noqa: E402
 import benchlib  # noqa: E402
 
 REPO = HERE.parents[1]
@@ -93,6 +94,8 @@ class Bench:
         self.shot_index = 0
         self.log_file = None
         self.phases = benchlib.PhaseLog(time.monotonic)
+        self.bursts: list[dict] = []
+        self.call_ids = batchlib.CallIds(f"bench{os.getpid()}b")
 
     # ------------------------------------------------------------ plumbing
     def log(self, text: str) -> None:
@@ -116,6 +119,13 @@ class Bench:
 
     def sh(self, script: str, timeout: float = 120) -> str:
         return self.adb("shell", script, timeout=timeout)
+
+    # the batchlib.Io interface (the batched driver talks to the harness through these four)
+    def shell(self, script: str, timeout: float = 120) -> str:
+        return self.sh(script, timeout)
+
+    def sleep(self, seconds: float, fixed: bool = False) -> None:
+        self.nap(seconds, fixed)
 
     def ctl(self, *command: str, timeout: float = 300, check: bool = False) -> dict:
         env = dict(os.environ, DROIDDECK_PACKAGE=PACKAGE)
@@ -685,8 +695,124 @@ class Bench:
         self.latency_result = self.latency("menu", self.args.menu_region, "pad:down", "pad:up")
         self.quit_game()
 
+    # ------------------------------------------------------------ the batched driver (docs/bench/batched-driver.md)
+    def batched(self) -> bool:
+        return getattr(self.args, "driver", "stepwise") == "batched"
+
+    def burst_options(self) -> dict:
+        args = self.args
+        gap = getattr(args, "burst_gap_ms", batchlib.DEFAULT_GAP_MS)
+        return {"gap_ms": gap, "hold_ms": getattr(args, "press_hold_ms", batchlib.DEFAULT_HOLD_MS),
+                "pair_gap_ms": getattr(args, "pair_gap_ms", None), "end_gap_ms": getattr(args, "end_gap_ms", None)}
+
+    def log_counts(self) -> dict[str, int] | None:
+        """How many `playing card` and `performing move` lines the game's log has now (native path with Debugging tools)."""
+        if self.args.path != "native" or not self.commands:
+            return None
+        return batchlib.parse_counts(self.guest(batchlib.count_script(GAME_LOG)))
+
+    def wait_turn_ready(self, script: dict, turn: "batchlib.Turn", result: "batchlib.BurstResult") -> tuple[int, float | None]:
+        """After End Turn: poll pixels until the hand is back and has stopped moving (the next turn has started). The hand
+        has to go dark first (the discard) or 8 s have to pass, so a hand still up from our own turn is not taken for the
+        next one. Returns (phone ms when it was ready, enemy bar). The poll is the pause between two looks, not a sleep
+        for a time: a turn that takes the game 4 s is waited for 4 s."""
+        minimum = script["hand_glow_min"]
+        steady = batchlib.Steady()
+        began = self.now_ms()
+        seen = {"dark": False, "hp": None, "glow": 0.0}
+
+        def check() -> bool:
+            layout = self.screen(f"turn-{turn.index + 1:02d}-ready")
+            seen["glow"], seen["hp"] = layout.hand_glow(), layout.enemy_hp()
+            if seen["glow"] < minimum or self.now_ms() - began > 8000:
+                seen["dark"] = True
+            return seen["dark"] and seen["glow"] >= minimum and steady(seen["glow"])
+        ok, _waited = batchlib.wait_until(check, 40, 0.15, time.monotonic, lambda seconds: self.nap(seconds, fixed=False))
+        if not ok:
+            raise Abort(f"turn {turn.index + 1}: the next turn's hand did not come back within 40 s (glow {seen['glow']}, bar {seen['hp']})")
+        return self.now_ms(), seen["hp"]
+
+    def play_script_batched(self, script: dict) -> None:
+        """One input sequence per turn (batchlib.burst_presses: the script's own presses, `--burst-gap-ms` apart), sent in one
+        adb round trip; then wait for what the game logs (its cards, then the enemy's move) and for the hand to come back,
+        instead of for a time. Checks: every card the turn pressed was played (log), the enemy bar where the script names it."""
+        options = self.burst_options()
+        for turn in batchlib.split_turns(script["steps"]):
+            before = self.log_counts()
+            try:
+                result = batchlib.run_turn_burst(self, turn, self.call_ids, GAME_LOG if before else None, before,
+                                                 wait_s=getattr(self.args, "burst_wait_s", batchlib.LOG_WAIT_S), **options)
+            except batchlib.BurstError as error:
+                raise Abort(f"turn {turn.index + 1}: {error}") from error
+            self.log(f"turn {turn.index + 1}: {len(result.presses)} presses sent, gaps {result.gaps_ms()} ms, cards logged "
+                     f"{result.cards_logged}/{result.cards_expected}, waited on {result.waited}")
+            hp = None
+            ready_ms = None
+            if result.timed_out is None and turn.end_step is not None:
+                ready_ms, hp = self.wait_turn_ready(script, turn, result)
+            elif result.timed_out is None:
+                self.nap(1.0, fixed=False)
+            steps = batchlib.burst_steps(turn, result, ready_ms, hp)
+            self.steps.extend(steps)
+            self.bursts.append(dict(result.__dict__, first_use=[]))
+            if result.timed_out:
+                raise Abort(f"turn {turn.index + 1}: {result.timed_out} (presses {[p['name'] for p in result.presses]}): "
+                            "a dropped input; raise --burst-gap-ms or --press-hold-ms")
+            want = turn.expect_enemy_hp
+            if want is not None and (hp is None or abs(hp - want) > script["hp_tolerance"]):
+                raise Abort(f"turn {turn.index + 1}: enemy bar {hp} (expected {want})")
+
+    def burst_blocks(self, frames: list[tuple[int, float]], cards: list[str] | None = None, earlier: list[str] | None = None) -> list[dict]:
+        """burst_metrics for every burst this run (or rep) sent. `cards` are the card ids the game logged in it, in order."""
+        out = []
+        seen = list(earlier or [])
+        position = 0
+        for raw in self.bursts:
+            fields = {key: value for key, value in raw.items() if key != "first_use"}
+            result = batchlib.BurstResult(**fields)
+            played = (cards or [])[position:position + result.cards_expected]
+            position += result.cards_expected
+            out.append(batchlib.burst_metrics(result, frames, batchlib.first_use_cards(seen, played)))
+            seen += played
+        return out
+
+    def driver_block(self) -> dict:
+        if not self.batched():
+            return {"name": "stepwise"}
+        return {"name": "batched", **self.burst_options(), "call_cost_ms": batchlib.CALL_COST_MS,
+                "wait": "log" if self.args.path == "native" and self.commands else "pixel"}
+
+    def save_and_quit_presses(self) -> None:
+        """Start, the pause menu, three downs and A. Stepwise: fixed naps. Batched: wait for the pause menu on pixels, then
+        the four presses as one sequence."""
+        if not self.batched():
+            self.pad("start")
+            self.nap(1.5)
+            paused = self.screen("paused")
+            if paused.hand_glow() > 0.003 or paused.main_menu():
+                raise Abort("the pause menu did not open")
+            for _ in range(3):
+                self.pad("down")
+                self.nap(0.4)
+            self.screen("save-and-quit-focused")
+            self.pad("a")
+            return
+        self.pad("start")
+        up = self.wait_screen("paused", lambda shot: shot.hand_glow() <= 0.003 and not shot.main_menu(), 8, 0.15)
+        if up is None:
+            raise Abort("the pause menu did not open")
+        self.nap(0.3, fixed=False)      # the menu's own fade-in; the stepwise driver waited 1.5 s here
+        options = self.burst_options()
+        presses = [batchlib.Press(i * (options["gap_ms"] + 20), "pad", name, options["hold_ms"], "menu") for i, name in enumerate(("down", "down", "down", "a"))]
+        try:
+            batchlib.send_burst(self, presses, self.call_ids)
+        except batchlib.BurstError as error:
+            raise Abort(f"Save and Quit presses: {error}") from error
+
     def play_script(self, script: dict) -> None:
         """Send the scripted steps, checking the enemy's health bar and the hand where the script names them."""
+        if self.batched():
+            return self.play_script_batched(script)
         for index, step in enumerate(script["steps"]):
             record = {"index": index, "kind": step["kind"], "name": step.get("name"), "settle_ms": step.get("settle_ms", 0),
                       "presses": []}
@@ -769,6 +895,8 @@ class Bench:
         self.phase("capture-start")
         estimate = int(sum(len(step.get("pads", [])) * 0.5 + step.get("settle_ms", 0) / 1000.0 + step.get("pause_ms", 0) / 1000.0 + 1.2
                            for step in script["steps"])) + 6
+        if self.batched():
+            estimate = int(batchlib.estimate_seconds(script["steps"], **{k: v for k, v in self.burst_options().items() if k in ("gap_ms", "hold_ms")})) + 6
         self.marks["splits_start"] = self.engine_split_count()
         self.top_start(estimate)
         self.perfetto_start(min(60, estimate))
@@ -786,22 +914,13 @@ class Bench:
         self.checks["script_completed"] = True
 
         self.phase("save-and-quit")
-        self.pad("start")
-        self.nap(1.5)
-        paused = self.screen("paused")
-        if paused.hand_glow() > 0.003 or paused.main_menu():
-            raise Abort("the pause menu did not open")
-        for _ in range(3):
-            self.pad("down")
-            self.nap(0.4)
-        self.screen("save-and-quit-focused")
-        self.pad("a")
+        self.save_and_quit_presses()
         self.log("Save and Quit pressed")
         deadline = time.time() + 40
         while not self.screen("back-to-menu").main_menu():
             if time.time() > deadline:
                 raise Abort("Save and Quit did not return to the main menu")
-            self.nap(3, fixed=False)
+            self.nap(0.5 if self.batched() else 3, fixed=False)
         self.quit_game()
 
     def quit_game(self) -> None:
@@ -992,6 +1111,8 @@ class Bench:
                         "gpu_mhz_mean": round(sum(gpu_khz) / len(gpu_khz) / 1000) if gpu_khz else None},
             "lmkd": {"run": benchlib.lmkd_kills(lmk_text), "since_last_run": pre.get("lmkd_since_last_run")},
             "steps": self.steps,
+            "driver": self.driver_block(),
+            "bursts": self.burst_blocks(frames),
             "artifacts": {"dir": str(self.dir), "trace": getattr(self, "trace", None),
                           "native_log": str(native_log_path) if native_log_path else None},
             "checks": self.checks,
@@ -1464,7 +1585,10 @@ class ScreenBench(Bench):
             if after is None or abs(after - script["start_enemy_hp"]) > script["hp_tolerance"]:
                 raise Abort("the latency presses changed the fight")
         self.phase("capture-start", index)
-        seconds = int(benchlib.script_seconds(script["steps"])) + 8
+        if self.batched():
+            seconds = int(batchlib.estimate_seconds(script["steps"], **{k: v for k, v in self.burst_options().items() if k in ("gap_ms", "hold_ms")})) + 8
+        else:
+            seconds = int(benchlib.script_seconds(script["steps"])) + 8
         before = self.game_counts()
         if args.with_cpu:
             self.background(f"top-threads-rep{index}.txt", ["adb", "-s", self.serial, "shell",
@@ -1477,6 +1601,7 @@ class ScreenBench(Bench):
             self.power_start(seconds)
         self.nap(1.5)
         self.steps = []
+        self.bursts = []
         self.phase("fight", index)
         start = self.phone_ms()
         self.play_script(script)
@@ -1487,6 +1612,7 @@ class ScreenBench(Bench):
         thermal = self.ctl("thermal")
         record = {"index": index, "launch": self.launches, "rep_in_launch": self.rep_in_launch, "cold": self.rep_in_launch == 1,
                   "warmup": warmup, "checks": checks, "enemy_hp_start": hp, "window_ms": [start, end], "steps": self.steps,
+                  "driver": self.driver_block(), "bursts": self.bursts,
                   "counts": [before, after_counts], "latency": latency,
                   "thermal_end": {"battery_c": thermal.get("batteryC"), "status": thermal.get("status")}}
         if args.with_pacing:
@@ -1501,17 +1627,8 @@ class ScreenBench(Bench):
                 record["trace"] = str(kept)
         self.reps.append(record)
         self.phase("save-and-quit", index)
-        self.pad("start")
-        self.nap(1.5)
-        paused = self.screen("paused")
-        if paused.hand_glow() > 0.003 or paused.main_menu():
-            raise Abort("the pause menu did not open")
-        for _ in range(3):
-            self.pad("down")
-            self.nap(0.4)
-        self.screen("save-and-quit-focused")
-        self.pad("a")
-        if self.wait_screen("back-to-menu", lambda shot: shot.main_menu(), 40) is None:
+        self.save_and_quit_presses()
+        if self.wait_screen("back-to-menu", lambda shot: shot.main_menu(), 40, 0.4 if self.batched() else 1.0) is None:
             raise Abort("Save and Quit did not return to the main menu")
         self.log(f"rep {index}{' (warm-up)' if warmup else ''}: played, back at the main menu")
 
@@ -1555,6 +1672,10 @@ class ScreenBench(Bench):
             if before and after and game_log:
                 rep["cards"] = game_log["cards"][before[1]:after[1]]
                 rep["monster_moves"] = [list(move) for move in game_log["monster_moves"][before[2]:after[2]]]
+            if rep.get("bursts"):
+                self.bursts = rep["bursts"]
+                rep["burst_metrics"] = self.burst_blocks(frames, rep.get("cards"), game_log["cards"][:before[1]] if before and game_log else [])
+                rep["dropped_inputs"] = sum(m["dropped"] or 0 for m in rep["burst_metrics"])
             if self.args.with_cpu:
                 rows = benchlib.parse_top(read(self.dir / f"top-threads-rep{rep['index']}.txt"))
                 rep["cpu_top_processes"] = {name: value for name, value in benchlib.top_by_process(rows).items() if value >= 0.5}
@@ -1705,6 +1826,9 @@ def run_confirm(args: argparse.Namespace) -> int:
             arm_args.switch, arm_args.switch_off = list(args.switch) + arm["on"], list(args.switch_off) + arm["off"]
             arm_args.env = list(args.env) + arm["env"]
             arm_args.path, arm_args.route = arm["path"] or args.path, arm["route"] or args.route
+            arm_args.driver = arm["driver"] or getattr(args, "driver", "stepwise")
+            arm_args.burst_gap_ms = arm["gap"] or getattr(args, "burst_gap_ms", batchlib.DEFAULT_GAP_MS)
+            arm_args.press_hold_ms = arm["hold"] if arm["hold"] is not None else getattr(args, "press_hold_ms", batchlib.DEFAULT_HOLD_MS)
             arm_args.stop_after, arm_args.no_results_row = False, True
             cool_down(args)
             code = ScreenBench(arm_args).run()
@@ -1907,6 +2031,14 @@ def main() -> int:
     parser.add_argument("--max-thermal-status", type=int, default=2, help="screen/confirm: stop when the thermal status reaches this")
     parser.add_argument("--a", default="", help="confirm: arm A, e.g. \"\" or \"zram-game-late -hints-idle KEY=VALUE route:panvk\"")
     parser.add_argument("--b", default="", help="confirm: arm B")
+    parser.add_argument("--driver", choices=("stepwise", "batched"), default="stepwise",
+                        help="how the scripted fight is played: stepwise (one press, a fixed wait, a check: lab 4's driver, the control) or "
+                             "batched (a whole turn as one input sequence, waits on the game's log and on pixels; docs/bench/batched-driver.md)")
+    parser.add_argument("--burst-gap-ms", type=int, default=batchlib.DEFAULT_GAP_MS, help="batched: ms between two presses of a turn (the owner's quick bursts: 80 to 250)")
+    parser.add_argument("--press-hold-ms", type=int, default=batchlib.DEFAULT_HOLD_MS, help="batched: how long the agent holds each press")
+    parser.add_argument("--pair-gap-ms", type=int, default=None, help="batched: ms between a card's two A presses (default --burst-gap-ms)")
+    parser.add_argument("--end-gap-ms", type=int, default=None, help="batched: ms before End Turn (default --burst-gap-ms)")
+    parser.add_argument("--burst-wait-s", type=float, default=batchlib.LOG_WAIT_S, help="batched: most to wait for the game to log a turn's cards")
     parser.add_argument("--max-pairs", type=int, default=6)
     parser.add_argument("--min-pairs", type=int, default=3)
     parser.add_argument("--noise-sd", type=float, default=benchlib.NOISE_SD_LOG_P99,
@@ -1920,6 +2052,9 @@ def main() -> int:
     args = parser.parse_args()
     if not args.serial:
         parser.error("--serial or ANDROID_SERIAL is required")
+    if args.burst_gap_ms < 20 or args.press_hold_ms < 0 or (args.pair_gap_ms is not None and args.pair_gap_ms < 20) \
+            or (args.end_gap_ms is not None and args.end_gap_ms < 20):
+        parser.error("--burst-gap-ms, --pair-gap-ms and --end-gap-ms are at least 20; --press-hold-ms is not negative")
     if args.mode == "full":
         if args.push_file or args.restore_pushed or args.stop or args.a or args.b:
             parser.error("--push-file, --restore-pushed, --stop, --a and --b need --mode screen or confirm")

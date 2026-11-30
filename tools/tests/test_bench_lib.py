@@ -340,8 +340,8 @@ class LevelsTest(unittest.TestCase):
 
     def test_arms(self):
         arm = benchlib.parse_arm("zram-game-late, -hints-idle VKBRIDGE_STATS=10 route:panvk path:proton")
-        self.assertEqual(arm, {"on": ["zram-game-late"], "off": ["hints-idle"], "env": ["VKBRIDGE_STATS=10"], "path": "proton", "route": "panvk", "cap": None})
-        self.assertEqual(benchlib.parse_arm(""), {"on": [], "off": [], "env": [], "path": None, "route": None, "cap": None})
+        self.assertEqual(arm, {"on": ["zram-game-late"], "off": ["hints-idle"], "env": ["VKBRIDGE_STATS=10"], "path": "proton", "route": "panvk", "cap": None, "driver": None, "gap": None, "hold": None})
+        self.assertEqual(benchlib.parse_arm(""), {"on": [], "off": [], "env": [], "path": None, "route": None, "cap": None, "driver": None, "gap": None, "hold": None})
         for bad in ("Zram", "route:zink", "a -a", "x;y"):
             with self.assertRaises(ValueError):
                 benchlib.parse_arm(bad)
