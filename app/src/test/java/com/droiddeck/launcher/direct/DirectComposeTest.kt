@@ -105,6 +105,27 @@ class DirectComposeTest {
         assertTrue(DirectCompose.compose(game, kit, out, aot, listOf(shim to shim.name), mapOf("K" to "V")).reused)
     }
 
+    @Test fun startupHookNamedOnlyWhenTheKitCarriesThePreInit() {
+        val game = tmp.newFolder("game")
+        File(game, "data_sts2_windows_x86_64").apply { mkdirs() }.let { File(it, "sts2.dll").writeBytes(assembly(DirectCompose.AMD64, 0x1)) }
+        val plain = tmp.newFolder("kit-plain")
+        File(plain, "GodotSharp.dll").writeBytes(assembly(0x14C, 0x1))
+        val out = File(tmp.root, "out")
+        DirectCompose.compose(game, plain, out)
+        assertFalse(File(out, "direct.properties").readLines().any { it.startsWith("STARTUP_HOOKS=") })
+
+        val kit = tmp.newFolder("kit-preinit")
+        File(kit, "GodotSharp.dll").writeBytes(assembly(0x14C, 0x1))
+        File(kit, "${DirectCompose.PREINIT}.dll").writeBytes(assembly(0x14C, 0x1))
+        DirectCompose.compose(game, kit, out)
+        assertTrue("STARTUP_HOOKS=Lanner.Direct.PreInit" in File(out, "direct.properties").readLines())
+        assertTrue(File(out, "Lanner.Direct.PreInit.dll").isFile)
+
+        // an explicit property wins, an empty one turns the hook off
+        DirectCompose.compose(game, kit, out, properties = mapOf("STARTUP_HOOKS" to ""))
+        assertTrue("STARTUP_HOOKS=" in File(out, "direct.properties").readLines())
+    }
+
     @Test fun noSteamLibraryUnlessOneIsHandedIn() {
         val game = tmp.newFolder("game")
         val data = File(game, "data_sts2_windows_x86_64").apply { mkdirs() }

@@ -20,6 +20,14 @@ class DirectHostSwitchesTest {
         assertEquals(3, DirectEngine.aotMode(mapOf(DirectEngine.ENV_MONO_AOT_MODE to "3")).mode)
     }
 
+    @Test fun preInitIsOnUnlessSwitchedOff() {
+        assertTrue(DirectEngine.preInitProperties(emptyMap()).isEmpty())
+        assertTrue(DirectEngine.preInitProperties(mapOf(DirectEngine.ENV_PREINIT to "1")).isEmpty())
+        assertTrue(DirectEngine.preInitProperties(mapOf(DirectEngine.ENV_PREINIT to "dry")).isEmpty())
+        assertEquals(mapOf("STARTUP_HOOKS" to ""), DirectEngine.preInitProperties(mapOf(DirectEngine.ENV_PREINIT to "0")))
+        assertEquals(mapOf("STARTUP_HOOKS" to ""), DirectEngine.preInitProperties(mapOf(DirectEngine.ENV_PREINIT to " Off ")))
+    }
+
     @Test fun hybridAndTheInterpreterModesAreRefused() {
         for (bad in listOf("2", "5", "8", "full", "-1")) {
             try {

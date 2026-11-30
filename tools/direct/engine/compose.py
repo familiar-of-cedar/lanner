@@ -41,6 +41,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 NG = runpy.run_path(os.path.join(REPO, "tools", "linuxfs", "overlay", "usr", "local", "bin", "droiddeck-native-godot"))
 MACHINES = {"arm64": 0xAA64, "x64": 0x8664}
 ENGINE_ASSEMBLIES = {"godotsharp.dll", "godotsharp.xml", "godotplugins.dll"}
+PREINIT = "Lanner.Direct.PreInit"  # tools/direct/mono-init/preinit, in the kit; named in STARTUP_HOOKS
 
 
 def data_dir(game_dir):
@@ -158,6 +159,10 @@ def compose(game_dir, kit, out, machine="arm64", aot=None, native=(), properties
     for kv in properties:
         k, _, v = kv.partition("=")
         props[k] = v
+    # Our pre-init assembly, when the kit carries it, runs as a .NET startup hook before any game code
+    # (docs/direct/mono-init-1.md). An explicit --property STARTUP_HOOKS=... (even empty) wins.
+    if PREINIT.lower() + ".dll" in kit_lower:
+        props.setdefault("STARTUP_HOOKS", PREINIT)
     with open(os.path.join(out, "direct.properties"), "w") as f:
         f.write("# Lanner Direct: handed to the .NET runtime at start (compose.py)\n")
         for k in sorted(props):

@@ -10,6 +10,7 @@ on:
     branches: ['direct/**']
     paths:
       - 'tools/direct/engine/**'
+      - 'tools/direct/mono-init/preinit/**'
       - 'tools/native-engine/modules/**'
       - 'tools/native-engine/patches/**'
       - 'tools/native-engine/bench/**'
@@ -77,6 +78,9 @@ jobs:
           cp "$DIRECT_WORK/out/aar/godot-lib.template_release.aar" "$A/"
           tar -cf "$A/kit.tar" -C "$DIRECT_WORK/out/kit-android-arm64-mono" .
           cp "$DIRECT_WORK/out/kit-android-arm64-mono/kit.json" "$A/kit.json"
+          # our pre-init assembly (tools/direct/mono-init/preinit, docs/direct/mono-init-1.md) travels in the kit
+          tar -tf "$A/kit.tar" | grep -q 'Lanner.Direct.PreInit.dll'
+          grep -q '"preinit": "Lanner.Direct.PreInit.dll"' "$A/kit.json"
           echo "$GITHUB_SHA" > "$A/VERSION"
           ( cd "$A" && sha256sum libgodot_android.so godot-lib.template_release.aar kit.tar kit.json VERSION > SHA256SUMS && cat SHA256SUMS && ls -la )
           ! unzip -l "$A/godot-lib.template_release.aar" | grep -q 'libc++_shared.so'
@@ -189,6 +193,9 @@ jobs:
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/tools/direct/engine/compose.py" --game-dir out/windows \
             --kit "$DIRECT_WORK/out/kit-linux-x64-coreclr" --out "$RUNNER_TEMP/dotnet" --machine x64
+          # the pre-init from the kit is named as a startup hook; on CoreCLR it must change nothing (the run below)
+          test -s "$RUNNER_TEMP/dotnet/Lanner.Direct.PreInit.dll"
+          grep -qx 'STARTUP_HOOKS=Lanner.Direct.PreInit' "$RUNNER_TEMP/dotnet/direct.properties"
           set +e
           DROIDDECK_DIRECT_DOTNET_DIR="$RUNNER_TEMP/dotnet" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 timeout 300 \
             "$DIRECT_WORK/out/linux-x86_64/godot" --main-pack "$PWD/out/windows/NativeBench.pck" --headless --verbose > run.log 2>&1

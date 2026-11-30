@@ -26,6 +26,12 @@ case "$RID" in android-*) [ "$mono" = true ] || { echo "build_kit.sh: CoreCLR ki
 ( cd "$S" && "$DOTNET" publish DirectKit.csproj -c Release -r "$RID" --self-contained true \
     -p:UseMonoRuntime=$mono -p:PublishReadyToRun=false ${DIRECT_KIT_RUNTIME_VERSION:+-p:RuntimeFrameworkVersion=$DIRECT_KIT_RUNTIME_VERSION} -p:GodotTargetPlatform="${RID%%-*}" -o "$S/publish" ) | tail -3
 find "$S/publish" -maxdepth 1 -type f ! -name 'DirectKit*' ! -name '*.pdb' ! -name '*.a' ! -name 'createdump' -exec cp {} "$OUT/" \;
+# Our own pre-init assembly (tools/direct/mono-init/preinit, GPLv3, no game code): the runtime runs it as a startup hook
+# before any game code (the composers set STARTUP_HOOKS when the kit has it); on Mono it reorders the game's generated
+# model list (docs/direct/mono-init-1.md), on CoreCLR it does nothing. Built from a copy so the tree stays clean.
+mkdir -p "$S/preinit" && cp "$HERE"/../mono-init/preinit/*.cs "$HERE"/../mono-init/preinit/*.csproj "$S/preinit/"
+( cd "$S/preinit" && "$DOTNET" build Lanner.Direct.PreInit.csproj -c Release -o "$S/preinit/out" -v q ) | tail -3
+cp "$S/preinit/out/Lanner.Direct.PreInit.dll" "$OUT/"
 python3 - "$OUT" "$RID" "$flavor" "$S/publish" <<'PY'
 import hashlib, json, os, sys
 out, rid, flavor, pub = sys.argv[1:5]
@@ -43,8 +49,12 @@ except OSError:
 h = hashlib.sha256()
 for n in names:
     h.update(n.encode()); h.update(open(os.path.join(out, n), "rb").read())
+preinit = "Lanner.Direct.PreInit.dll"
+assert preinit in names, "no pre-init assembly in the kit"
 json.dump({"rid": rid, "flavor": flavor, "runtime_library": runtime, "runtime_pack": ver, "files": len(names),
-           "sha256": h.hexdigest()}, open(os.path.join(out, "kit.json"), "w"), indent=1)
+           "sha256": h.hexdigest(), "preinit": preinit,
+           "preinit_sha256": hashlib.sha256(open(os.path.join(out, preinit), "rb").read()).hexdigest()},
+          open(os.path.join(out, "kit.json"), "w"), indent=1)
 print("build_kit:", rid, flavor, runtime, ver, len(names), "files")
 assert runtime, "no runtime library in the kit"
 assert "GodotSharp.dll" in names and "System.Private.CoreLib.dll" in names

@@ -22,6 +22,14 @@ object DirectCompose {
     private const val BASE_RELOCATIONS = 5
     private val ENGINE_ASSEMBLIES = setOf("godotsharp.dll", "godotsharp.xml", "godotplugins.dll")
 
+    /**
+     * Our pre-init assembly (tools/direct/mono-init/preinit, in the kit; GPLv3, no game code). When the kit carries it the
+     * launch folder's `direct.properties` names it in `STARTUP_HOOKS`, so the .NET runtime runs it before any game code: on
+     * Mono it reorders the game's generated model list (docs/direct/mono-init-1.md), on CoreCLR it does nothing.
+     * `DROIDDECK_DIRECT_PREINIT=0` in the launch environment turns it off without recomposing.
+     */
+    const val PREINIT = "Lanner.Direct.PreInit"
+
     class MixedMode : Exception("mixed-mode (native C++) assembly")
 
     class Pe(val machine: Int, val machineAt: Int, val flags: Int, val flagsAt: Int, val directoriesAt: Int,
@@ -206,6 +214,7 @@ object DirectCompose {
         }
         for ((file, name) in natives) place(file, File(out, name))
         props.putAll(properties)
+        if ("${PREINIT.lowercase()}.dll" in kitNames && "STARTUP_HOOKS" !in props) props["STARTUP_HOOKS"] = PREINIT
         File(out, "direct.properties").writeText(buildString {
             append("# Lanner Direct: handed to the .NET runtime at start (DirectCompose)\n")
             for ((k, v) in props.toSortedMap()) append(k).append('=').append(v).append('\n')

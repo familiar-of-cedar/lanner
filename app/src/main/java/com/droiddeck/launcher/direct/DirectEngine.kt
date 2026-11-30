@@ -140,6 +140,8 @@ object DirectEngine {
     }.toMap()
 
     const val ENV_MONO_AOT_MODE = "DROIDDECK_DIRECT_MONO_AOT_MODE"
+
+    const val ENV_PREINIT = "DROIDDECK_DIRECT_PREINIT"
     const val ENV_MONO_OPTIONS = "DROIDDECK_DIRECT_MONO_OPTIONS"
     /** Debug switch: Mono's AOT census log (`AOT: FOUND method` / `AOT NOT FOUND`) on, which the runtime writes to logcat. */
     const val ENV_MONO_CENSUS = "DROIDDECK_DIRECT_MONO_CENSUS"
@@ -160,6 +162,18 @@ object DirectEngine {
         if (n == 1 || n == 3) return AotMode(n)
         throw IllegalArgumentException("$ENV_MONO_AOT_MODE=$raw is not supported: use 1 (normal AOT) or 3 (full AOT), or leave it unset for JIT only (hybrid crashes, docs/direct/aot-2.md)")
     }
+
+    /**
+     * `DROIDDECK_DIRECT_PREINIT` (docs/direct/mono-init-1.md): the pre-init assembly from the kit runs as a .NET startup hook
+     * unless this is `0`/`off`, which composes the launch folder with an empty `STARTUP_HOOKS`, so the assembly is not even
+     * loaded (the lab's way to see the unfixed start-up). Other values (`dry`, `force`) are read by the assembly itself.
+     * Returns the runtime properties to hand to [DirectCompose.compose].
+     */
+    fun preInitProperties(env: Map<String, String>): Map<String, String> =
+        when (env[ENV_PREINIT]?.trim()?.lowercase()) {
+            "0", "off" -> mapOf("STARTUP_HOOKS" to "")
+            else -> emptyMap()
+        }
 
     /** The folder of `<Assembly>.dll.so` images to link into the launch folder for [mode], or null (JIT only). Full AOT without images is refused: it cannot run. */
     fun aotImages(mode: AotMode, aotDir: File): File? {

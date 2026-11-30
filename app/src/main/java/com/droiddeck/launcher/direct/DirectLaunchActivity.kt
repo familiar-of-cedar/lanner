@@ -67,7 +67,7 @@ class DirectLaunchActivity : Activity() {
             val aotMode = DirectEngine.aotMode(extraEnv)
             val aot = DirectEngine.aotImages(aotMode, plan.paths.aot)
             val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
-                aot = aot, natives = natives, managed = managed)
+                aot = aot, natives = natives, managed = managed, properties = DirectEngine.preInitProperties(extraEnv))
             DirectManaged.verify(plan.paths.managed, File(plan.paths.dotnet, DirectManaged.ASSEMBLY), pinned)
                 ?.let { throw IllegalStateException(it) }
             val binds = DirectCompose.steamBinding(File(plan.paths.dotnet, "Steamworks.NET.dll"))
