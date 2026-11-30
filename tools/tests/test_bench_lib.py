@@ -596,6 +596,11 @@ class FrameCapAndPowerTest(unittest.TestCase):
         self.assertAlmostEqual(out["p99_over_target"], 60.0 / 16.667, places=1)
         self.assertNotIn("target_ms", benchlib.frame_stats(times, 2000.0))
 
+    def test_uneven_cadence(self):
+        self.assertEqual(benchlib.uneven_pct([33.3] * 10), 0.0)
+        self.assertEqual(benchlib.uneven_pct([16.7, 33.3] * 5), 100.0)
+        self.assertIsNone(benchlib.uneven_pct([16.7]))
+
     def test_fps_limit_text(self):
         text = '{\n  "fps_limit": 60,\n  "fullscreen": true\n}\n'
         self.assertEqual(benchlib.set_fps_limit(text, 120), '{\n  "fps_limit": 120,\n  "fullscreen": true\n}\n')

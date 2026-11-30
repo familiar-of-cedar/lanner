@@ -40,6 +40,15 @@ def percentile(ordered: list[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, int(share * len(ordered)))]
 
 
+def uneven_pct(frame_times_ms: list[float], tick_ms: float = 1000.0 / 60.0) -> float | None:
+    """Judder: the share of consecutive frames (in the order given) whose interval, rounded to display ticks, differs
+    from the one before. A 30 or 60 fps cadence on a 60 Hz panel is 0; a 40 fps cap alternates one and two ticks, so it is high."""
+    ticks = [max(1, round(value / tick_ms)) for value in frame_times_ms]
+    if len(ticks) < 2:
+        return None
+    return round(100.0 * sum(1 for before, now in zip(ticks, ticks[1:]) if before != now) / (len(ticks) - 1), 2)
+
+
 def frame_stats(frame_times_ms: list[float], span_ms: float, target_ms: float | None = None) -> dict:
     """span_ms is the wall time the frames were taken from, so fps counts frames that never came. With
     target_ms (the frame cap's interval) it adds the pacing figures: the share of frames over 1.5x the target
@@ -53,7 +62,8 @@ def frame_stats(frame_times_ms: list[float], span_ms: float, target_ms: float | 
     if target_ms:
         pacing = {"target_ms": round(target_ms, 2),
                   "over_1p5x_pct": round(100.0 * sum(1 for value in ordered if value > 1.5 * target_ms) / len(ordered), 2),
-                  "p99_over_target": round(percentile(ordered, 0.99) / target_ms, 2)}
+                  "p99_over_target": round(percentile(ordered, 0.99) / target_ms, 2),
+                  "uneven_pct": uneven_pct(frame_times_ms)}
     return {
         **pacing,
         "n": len(ordered),
