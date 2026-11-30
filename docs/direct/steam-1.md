@@ -96,6 +96,14 @@ The proxy is a glibc process in Lanner's container, next to the Steam client. Tw
   build the game ships, or the linux-x64 one in the Steamworks.NET 2024.8.0 package). No version skew at all: all
   1003 proxy-side functions resolve (VERIFIED on the desktop with the game's own copy). Costs FEX per call.
 
+How Valve's arm64 library reaches Steam (VERIFIED in CI, its own error message with no Steam installed): it loads
+`~/.steam/sdkarm64/steamclient.so`, the arm64 client library from the Steam installation in the container, which
+talks to the running (FEX) Steam client over Steam's usual IPC. The x86_64 library loads `~/.steam/sdk64/`. So the
+proxy reaches Steam exactly as the native engine's process does today; nothing new crosses FEX. With the bridge in
+front, the proxy resolves 988 of 1003 functions (CI); the 15 missing are SDK-1.60 versioned accessors
+(`SteamAPI_SteamApps_v008`, `SteamAPI_SteamFriends_v017`, ...) that Steamworks.NET does not call (it gets interfaces
+through `ISteamClient_GetISteam*` and `FindOrCreateUserInterface`, which the bridge maps).
+
 Version skew under A (VERIFIED, `LIB_SDK_DIR` report, SDK 1.60 vs 1.65): 73 functions of 1.60 are gone from 1.65
 (GameSearch, MusicRemote, `GetUserRestrictions`, `SetPersonaName`, ...), 6 changed signature, 1 callback changed
 fields, 24 callbacks gone. Of the game's 102: `ISteamUserStats_RequestCurrentStats` and
@@ -287,10 +295,10 @@ Needs the CI artifacts of the commit named in the lab request (`direct-steam-arm
 **Step 1, container only (no Android process, no game):** proves the proxy + bridge + Valve's arm64 library
 reach the phone's real Steam client in offline mode. Uses app id 480 (Spacewar), read-only calls only.
 1. Steam running in offline mode (`droiddeckctl start steam --wait`).
-2. Put the proxy and probe in the guest, e.g. `/opt/lanner-steam/`, and the native engine's cached Valve library and
-   bridge beside the proxy (`~/.cache/droiddeck/native/steam-api/<sha>/libsteam_api.so` and the component's
-   `steam-bridge/libsteam_api64.so`).
-3. `droiddeckctl run /usr/bin/env -- SteamAppId=480 SteamGameId=480 /opt/lanner-steam/lanner-steam-proxy --socket /tmp/lst.sock --lib /opt/lanner-steam/libsteam_api64.so --wait-ms 30000`
+2. Put the proxy, the probe and the glibc shim in the guest at `/opt/lanner-steam/`, and the native engine's cached
+   Valve library and the bridge in `/opt/lanner-steam/valve/` (`~/.cache/droiddeck/native/steam-api/<sha>/libsteam_api.so`
+   and the component's `steam-bridge/libsteam_api64.so`), so the shim and Valve's library never share a folder.
+3. `droiddeckctl run /usr/bin/env -- SteamAppId=480 SteamGameId=480 /opt/lanner-steam/lanner-steam-proxy --socket /tmp/lst.sock --lib /opt/lanner-steam/valve/libsteam_api64.so --wait-ms 30000`
    then, in a second call within 30 s,
    `droiddeckctl run /usr/bin/env -- LANNER_STEAM_SOCKET=/tmp/lst.sock /opt/lanner-steam/steam-init-probe /opt/lanner-steam/libsteam_api.so`
    (the glibc shim from the arm64 job).
