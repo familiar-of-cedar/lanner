@@ -98,6 +98,12 @@ def addonPacks = ['proot', 'directaudio', 'powervr'].collectEntries { name ->
 def directEngineAar = project.findProperty('directEngineAar')?.toString()
 def directKitDir = project.findProperty('directKitDir')?.toString()
 def directEngine = directEngineAar != null && directKitDir != null
+// Lab builds only (tools/direct/dev.sh --lab-sideload, docs/devloop/devloop-2.md): the engine library may be loaded from the
+// app's files folder. A CI build refuses the property, and the version name says so on the phone.
+def directLabSideload = project.findProperty('directLabSideload')?.toString() == 'true'
+if (directLabSideload && (!directEngine || providers.environmentVariable('GITHUB_ACTIONS').getOrNull() == 'true')) {
+    throw new GradleException('directLabSideload is for local Direct lab builds only')
+}
 if (directEngine) {
     if (!file(directEngineAar).isFile()) throw new GradleException("directEngineAar ${directEngineAar} is not a file")
     if (!file("${directKitDir}/GodotSharp.dll").isFile()) throw new GradleException("directKitDir ${directKitDir} has no GodotSharp.dll")
@@ -138,6 +144,8 @@ android {
         targetSdkVersion 28
         versionCode 19
         versionName "0.7.1"
+        if (directLabSideload) versionNameSuffix "-labsideload"
+        buildConfigField "boolean", "DIRECT_LAB_SIDELOAD", "${directLabSideload}"
         buildConfigField "String", "BUILD_LABEL", "\"${escapedBuildLabel}\""
         buildConfigField "String", "SOURCE_COMMIT", "\"${sourceCommit}\""
         buildConfigField "int", "PR_NUMBER", "${prNumber}"

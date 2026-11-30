@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import com.droiddeck.launcher.BuildConfig
 import com.droiddeck.launcher.input.InputCommand
 import com.droiddeck.launcher.input.InputLibraries
 import com.droiddeck.launcher.input.InputOutput
@@ -62,6 +63,15 @@ class DirectEngineActivity : GodotActivity() {
                 runCatching { System.load(lib.absolutePath) }
                     .onSuccess { Log.i(TAG, "preloaded $name") }
                     .onFailure { Log.w(TAG, "could not preload $name", it) }
+            }
+        }
+        // Lab-sideload builds only: an engine library pushed to files/direct-lab/ is loaded before Godot asks for the
+        // APK's own, so its JNI functions are the ones found first. Never compiled in for a CI build (app/build.gradle).
+        if (BuildConfig.DIRECT_LAB_SIDELOAD) {
+            File(filesDir, LAB_ENGINE).takeIf { it.isFile }?.let { lib ->
+                runCatching { System.load(lib.absolutePath) }
+                    .onSuccess { Log.w(TAG, "LAB SIDELOAD: engine from ${lib.path} (${lib.length()} bytes), not the APK's") }
+                    .onFailure { Log.e(TAG, "LAB SIDELOAD: cannot load ${lib.path}", it) }
             }
         }
         pad = DirectPad(DirectEngine.padDevice(Os.getenv(DirectEngine.ENV_PAD_DEVICE)))
@@ -205,6 +215,7 @@ class DirectEngineActivity : GodotActivity() {
     companion object {
         private const val TAG = "DirectEngine"
         const val EXTRA_ENVIRONMENT = "direct_environment"
+        const val LAB_ENGINE = "direct-lab/libgodot_android.so"
         const val EXTRA_DOTNET_DIR = "direct_dotnet_dir"
         const val EXTRA_ON_SCREEN_PAD = "direct_on_screen_pad"
         private const val CRYPTO_LIBRARY = "libSystem.Security.Cryptography.Native.Android.so"

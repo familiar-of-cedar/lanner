@@ -250,6 +250,10 @@ jobs:
           ./gradlew --console=plain :app:mergeDebugAssets > "$RUNNER_TEMP/plain-assets.log" 2>&1 || { tail -40 "$RUNNER_TEMP/plain-assets.log"; exit 1; }
           test -z "$(find app/build/intermediates -path '*mergeDebugAssets*' \( -name 'Steamworks*' -o -name managed.json \))"
           grep -q 'DIRECT_STEAMWORKS_NET_SHA256 = ""' app/build/generated/source/buildConfig/debug/com/droiddeck/launcher/BuildConfig.java
+          # the lab-sideload switch (engine library from the files folder) is off in anything CI builds, and CI refuses to turn it on
+          grep -q 'DIRECT_LAB_SIDELOAD = false' app/build/generated/source/buildConfig/debug/com/droiddeck/launcher/BuildConfig.java
+          ! ./gradlew --console=plain -q :app:help -PdirectLabSideload=true -PdirectEngineAar="$RUNNER_TEMP/artifact/godot-lib.template_release.aar" \
+            -PdirectKitDir="$RUNNER_TEMP/kit" -PdirectSteamworksNetDir="$RUNNER_TEMP/swnet" > /dev/null 2>&1
 
 
   desktop:
