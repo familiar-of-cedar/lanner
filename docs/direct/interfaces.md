@@ -133,9 +133,9 @@ proxy (D3) so that a pad press reaches the panel in under 50 ms.
 
 | # | Need | Why |
 |---|---|---|
-| S1 | `ISteamInput` answered by the real client as it is: with no controller attached to Steam in Direct (Lanner does not feed the fake Steam Deck there), `GetConnectedControllers` returns none and the game uses Godot's joypad by itself. Nothing to fake | Removes Steam Input from the press path |
+| S1 | (**see "Input with Steam present" below: lab 7 showed the game's controller step is gated before this matters**) `ISteamInput` answered by the real client as it is: with no controller attached to Steam in Direct (Lanner does not feed the fake Steam Deck there), `GetConnectedControllers` returns none and the game uses Godot's joypad by itself. Nothing to fake | Removes Steam Input from the press path |
 | S2 | If S1 ever returns a controller, the game calls `RunFrame` and one `GetDigitalActionData` per action every frame (about thirty synchronous calls): they must not each cost a socket round trip (batch per `RunFrame`, or answer from a snapshot taken at `RunFrame`) | Main-thread time and one more poll in the press path |
-| S3 | The overlay reports closed (`ISteamUtils::IsOverlayEnabled`, and no `GameOverlayActivated_t` with active set) unless Steam's overlay is really shown | The game stops reading the pad while the platform overlay is open |
+| S3 | **Done in two steps (S4 for the call, input-2 for the callback):** The overlay reports closed (`ISteamUtils::IsOverlayEnabled`, and no `GameOverlayActivated_t` with active set) unless Steam's overlay is really shown | The game stops reading the pad while the platform overlay is open |
 | S4 | **Done (steam-3 sections 5 and 6):** the shim answers `IsOverlayEnabled` and `BOverlayNeedsPresent` false, the `ActivateGameOverlay*` calls and the overlay-notification setters do nothing, and the Steam on-screen keyboards report false, all in the game process (17 functions, listed in the doc and in a test). The lab saw `IsOverlayEnabled` true through the proxy | S3, and the game's own fallbacks (open a link, invite) run instead of a Steam panel nobody can see |
 | S5 | **Done (steam-3 section 2):** `IsSteamRunning` (250 ms) and `GetHSteamPipe` (per init) are answered from a cache in the shim; the per-frame Steam cost is one callback pump | 2 synchronous round trips per frame removed |
 | S6 | **Done (steam-3 section 4):** paths Steam returns (`GetItemInstallInfo`, `GetAppInstallDir`, the Steam Input glyph files, ...) and paths the game gives Steam (`SetInputActionManifestFilePath`, screenshots, UGC upload) are translated between the container's and Android's view through `LANNER_STEAM_ROOT_PREFIX` / `LANNER_STEAM_PATH_MAP`. **D1/the host must set them** | the game's workshop folder and Steam Input glyphs open |
@@ -168,6 +168,26 @@ container session and its guest agent are) runs the command of step 2 through th
 launch with the launcher's reason if the proxy does not come up, if there is no running session, or if Setup > Diagnostics > Debugging tools is off. A watcher thread then
 waits for the `chat.comb.lanner:direct` process to appear and to end and runs `--stop`. Layout overrides: `DROIDDECK_DIRECT_STEAM_PROXY_DIR` (default `/opt/lanner-steam`),
 `DROIDDECK_DIRECT_STEAM_PROXY_WAIT_MS` (default 90000). The proxy cannot be given the engine's pid this way (it is not known yet); the watcher replaces `--watch-pid`.
+
+### Input with Steam present (input-2, branch `direct/pad-steam`)
+
+Background, evidence and the lab checklist: `docs/direct/input-2.md`. What each side provides and expects:
+
+| who | what | default | switch (`direct_env` unless said) | log line to look for |
+|---|---|---|---|---|
+| shim | `GameOverlayActivated_t` (callback 331) is **not handed to the game**: Steam sends it about the proxy process, and the game stops reading every controller and hotkey while its flag is set | drop | `LANNER_STEAM_OVERLAY_NOTICES=pass` (lab 7's behaviour) | `lanner-steam: Steam sent GameOverlayActivated_t: active N, ...: not passed to the game` (first 8 and every change) |
+| shim | `ISteamInput::GetConnectedControllers` answered 0 in the game process, so the game stays on Godot's joypad even if the container's Steam lists Lanner's virtual controller; every other `ISteamInput` call still goes to Steam | **off** (Steam answers) | `LANNER_STEAM_INPUT=none` | `lanner-steam: SteamAPI_ISteamInput_GetConnectedControllers is answered in this process, not by Steam` |
+| shim | the state of both switches, once, at the first init | | | `lanner-steam: Steam Input: as Steam answers; Steam overlay notices: not passed to the game` |
+| proxy | callbacks counted by number with the census | with `LANNER_STEAM_CENSUS=1` (launcher `--env`) | | `census: first callback 331 (GameOverlayActivated_t, active N)`, `census: N of callback ID` at exit |
+| host | the pad's joypad number (the game names its glyph set after joypad 0 only) | 15 | `DROIDDECK_DIRECT_PAD_DEVICE=0..15` | `DirectPad: on-screen pad connected as joypad N` |
+| host | press-to-screen probe: agent method `direct-latency` (main process, Debugging tools on) → in-app broadcast `<package>.direct.PAD_PROBE` → `DirectPadProbeRunner` in `:direct` (`DirectPad.probe`, `PixelCopy` of the game's surface) → answer file `<files>/direct/probe/<id>.json` | idle | request `{"inputs":["pad:down","pad:up"],"region":[x,y,w,h],"count":1..20,"gapMs","holdMs","watchMs","first"}` | `DirectProbe: press id=... n=... input=pad:down t=<CLOCK_MONOTONIC ns>`, `DirectProbe: result ... status=ok change=<us>` |
+| bench (`test/lab-8-prep`) | `tools/bench/direct_latency.py` (probe rows + `dumpsys SurfaceFlinger --latency` of the game's layer → `toScreen`), `direct_fight.py --with-latency N`, per-fight `pad` record | | | `latency-<name>.json`, `summary.json` |
+
+Rules kept: the shim still proxies every account-related call; the protocol hash is unchanged (`c0d71612b84539c7`), so shim and proxy of
+lab 7 and of this branch mix. **Open for the engine squad:** `tools/native-engine/patches/input_same_frame.py` is not on `direct/lab7`,
+so I1 is not in the Direct engine (no `native_compat: input events delivered in their own frame` line in lab 7's log); sticks and
+triggers pay one frame until it is merged from `direct/input`. **Open for D3:** if Steam Input end to end is ever wanted (option A),
+the proxy needs a focused window in the container session first, then one round trip per `RunFrame` instead of 41.
 
 ### What D4 provides
 
