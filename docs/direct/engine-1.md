@@ -11,7 +11,7 @@ Interfaces for D2 (AOT), D3 (Steamworks proxy) and D4 (input): `docs/direct/inte
 
 | Piece | State | Evidence |
 |---|---|---|
-| Android arm64 engine library | builds, scripted, local and CI | `libgodot_android.so` 71.6 MB stripped, `check_so.sh` ok (milestone 1 on #14) |
+| Android arm64 engine library | builds, scripted, local and CI (run 46358768620: engine, aar, kit, host compile + tests, desktop C# run all green) | `libgodot_android.so` 71.6 MB stripped, `check_so.sh` ok (milestone 1 on #14) |
 | Godot's Java half (aar) | builds from the same patched tree | `godot-lib.template_release.aar`, FileProvider and `libc++_shared.so` removed |
 | .NET kit for android-arm64 | builds (public NuGet packs only) | Mono 9.0.23, 194 files, `kit.json` |
 | Host activity in Lanner | written, compiles against the aar, unit tests pass, merges into the APK (no duplicate classes, one `libc++_shared.so`) | `:app:compileDebugKotlin`, `:app:checkDebugDuplicateClasses`, `:app:mergeDebugNativeLibs`, `DirectComposeTest` 9/9, `ExperimentsTest` 12/12 |
@@ -256,3 +256,6 @@ the shared desktop's disk and CPU for the builds.
 
 D4's `input_same_frame.py` (from `origin/direct/input`) applies cleanly on top of the Android patch set
 (`apply_patches.sh` then the patch, all anchors found); the Android library has not been compiled with it yet.
+
+Lab request for the first phone run: issue #21. "Build APK" already uses NDK 30 (`tools/ci/toolchains.env`),
+which meets the NDK 28 floor for the Direct engine's `libc++_shared.so`.
