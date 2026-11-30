@@ -24,3 +24,18 @@ what happened, what it cost, and what would have helped.
 - **The experiment list is spread over seven files** (Experiments.kt, strings.xml, ExperimentsTest, `droiddeck-game-env`
   twice, `benchlib.EXPERIMENT_LEVEL`, the bench README) and nothing says so except tests that fail one at a time. A
   checklist next to `Experiments.ids` would have saved a search.
+- **A buffer_update per polygon looked right and cost 18 extra barriers a frame.** Pooled polygons first uploaded with one
+  `buffer_update` each; the counter showed barriers 4 -> 22 and the render graph making one node per update. Batching the
+  uploads into one per chunk at the start of `canvas_render_items` fixed it. The vkcount layer's barrier and copy columns
+  caught it only because I looked at the whole line, not just the buffer count I was optimising.
+- **gradle's trailing lambda.** Adding a defaulted parameter after `wanted` in `FreeMemory.run` silently re-bound the
+  caller's trailing lambda to the new parameter (compile error in `SessionService`, not at the definition). New defaulted
+  parameters go before the trailing lambda.
+- **zsh noclobber ate a log redirect twice** (`>` onto an existing file prints "file exists" and keeps the old content, which
+  then looked like a new failure). Use `>|` for logs that are rewritten.
+- **`ghf -R repo` in a zsh variable.** `G="ghf -R repo"; $G ...` does not word-split in zsh; use an array (`G=(ghf -R repo)`).
+- **The CI engine build only triggers on pushes to `perf/emu-native`.** A branch's engine needs `workflow_dispatch --ref`, and a
+  dispatch builds the commit that is pushed at that moment: push first, dispatch after the last commit, or the artifact is stale.
+- **Where "the free-memory step" lives is split three ways**: the guest decides to ask (`droiddeck-game-env`), the app decides
+  whether to run it (`FreeMemory.wantedForGame`), and a prestarted engine skips the ask entirely. A late step cannot hang off
+  the request file, so it hangs off the app's own engine-start and first-frame events instead.
