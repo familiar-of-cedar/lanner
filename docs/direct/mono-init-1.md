@@ -287,7 +287,11 @@ it is.
 ## 7. For the lab
 
 1. APK: "Build APK" run 46411151631, dispatched on `direct/mono-init` (43bc33668) with `direct_engine_run=46408563003`
-   (its result is in the issue #14 comment). Nothing to push by hand: the assembly is in the kit inside the APK.
+   Green on the third attempt (two registry rate-limit failures before any build step). `app-release.apk` sha256
+   `18ea09ef...a58405`; its `assets/direct/kit.zip` holds `Lanner.Direct.PreInit.dll` (sha256 `882ea20e...f756e5`), and
+   that file, taken out of the APK, gives the tested order on Mono 9.0.23 against the game's list (VERIFIED). It is
+   `direct/lab6-fixes` plus this fix; `direct/save-time` and `direct/steam-followups` are not in it (a trial merge of
+   each conflicts only in docs/FRICTION_LOG.md). Nothing to push by hand: the assembly is in the kit inside the APK.
 2. Launch as in lab 6, no new switch. Expect in logcat (`adb logcat -s DirectPreInit`) the six lines of 4.1, and in
    `direct.properties` of the launch folder `STARTUP_HOOKS=Lanner.Direct.PreInit`.
 3. If the game still dies in `ModelDb.Init`: the type in the `TypeInitializationException` and whether the
