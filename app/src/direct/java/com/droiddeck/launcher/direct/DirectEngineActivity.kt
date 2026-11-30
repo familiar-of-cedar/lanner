@@ -1,8 +1,10 @@
 package com.droiddeck.launcher.direct
 
+import android.os.Build
 import android.os.Bundle
 import android.system.Os
 import android.util.Log
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -56,6 +58,7 @@ class DirectEngineActivity : GodotActivity() {
         Log.i(TAG, "starting the engine with ${env.size} environment entries")
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onCreate(savedInstanceState)
+        requestedRefreshHz()?.let { requestRefreshRate(it) }
         if (intent.getBooleanExtra(EXTRA_ON_SCREEN_PAD, true)) addPad(intent.getStringExtra(DirectEngine.EXTRA_APP_ID))
     }
 
@@ -82,8 +85,35 @@ class DirectEngineActivity : GodotActivity() {
         }
     }
 
+    private fun requestedRefreshHz(): Float? =
+        Os.getenv(ENV_REFRESH_HZ)?.toFloatOrNull()?.takeIf { it > 0f }
+
+    @Suppress("DEPRECATION")
+    private fun requestRefreshRate(hz: Float) {
+        val mode = windowManager.defaultDisplay.supportedModes.filter { kotlin.math.abs(it.refreshRate - hz) < 0.5f }?.maxByOrNull { it.physicalWidth }
+        window.attributes = window.attributes.also {
+            it.preferredRefreshRate = hz
+            if (mode != null) it.preferredDisplayModeId = mode.modeId
+        }
+        Log.i(TAG, "asked the window for ${hz} Hz, mode ${mode?.modeId}")
+    }
+
+    private fun voteFrameRate(root: View, hz: Float): Boolean {
+        if (root is android.view.SurfaceView) {
+            if (Build.VERSION.SDK_INT >= 30 && root.holder.surface.isValid) {
+                root.holder.surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                Log.i(TAG, "surface.setFrameRate($hz)")
+                return true
+            }
+            return false
+        }
+        if (root is ViewGroup) for (i in 0 until root.childCount) if (voteFrameRate(root.getChildAt(i), hz)) return true
+        return false
+    }
+
     override fun onGodotMainLoopStarted() {
         Log.i(TAG, "engine main loop started")
+        requestedRefreshHz()?.let { hz -> runOnUiThread { voteFrameRate(window.decorView, hz) } }
         godot?.runOnRenderThread { pad.connect() }
     }
 
@@ -104,6 +134,7 @@ class DirectEngineActivity : GodotActivity() {
         const val EXTRA_ENVIRONMENT = "direct_environment"
         const val EXTRA_DOTNET_DIR = "direct_dotnet_dir"
         const val EXTRA_ON_SCREEN_PAD = "direct_on_screen_pad"
+        const val ENV_REFRESH_HZ = "DROIDDECK_DIRECT_REFRESH_HZ"
         private const val CRYPTO_LIBRARY = "libSystem.Security.Cryptography.Native.Android.so"
         private const val MONO_RUNTIME_LIBRARY = "libmonosgen-2.0.so"
         private const val MONO_MARSHAL_COMPONENT = "libmono-component-marshal-ilgen.so"
