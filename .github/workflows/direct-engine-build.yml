@@ -49,6 +49,21 @@ jobs:
           persist-credentials: false
       - run: python3 tools/direct/engine/tests/test_save_time.py
 
+  pacing-tests:
+    # Issue #14 / docs/direct/pacing-1.md: the pacing arithmetic and its simulation, the frame log (rows, signal flush, cost per frame) and
+    # the patches' anchors on Godot 4.5.1's own sources. g++ and python only; minutes.
+    name: Frame pacing arithmetic, frame log and patch anchors (off-phone)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/direct/engine/tests/test_pacing_math.py
+      - run: python3 tools/direct/engine/tests/test_framelog.py
+      - run: python3 tools/direct/engine/tests/test_pacing_patch.py
+      - run: python3 tools/direct/engine/tests/test_framelog_report.py
+
   android:
     name: Android arm64 engine, aar and kit
     runs-on: ubuntu-24.04
@@ -223,4 +238,29 @@ jobs:
           grep -q "direct: .NET runtime .*libcoreclr.so (CoreCLR)" run.log
           grep -q "direct: starting the runtime with [0-9]* assemblies" run.log
           grep -q "BENCH" run.log
+      - name: The host's frame target beats the game's own limit on the desktop engine, and the frame log records it
+        working-directory: tools/native-engine/bench
+        run: |
+          set -euo pipefail
+          run_bench() {   # name, game's limit, env...
+            local name=$1 limit=$2; shift 2
+            mkdir -p "$RUNNER_TEMP/fl-$name"
+            env "$@" BENCH_GAME_MAX_FPS="$limit" DROIDDECK_DIRECT_FRAMELOG="$RUNNER_TEMP/fl-$name" \
+              DROIDDECK_DIRECT_DOTNET_DIR="$RUNNER_TEMP/dotnet" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 timeout 300 \
+              "$DIRECT_WORK/out/linux-x86_64/godot" --main-pack "$PWD/out/windows/NativeBench.pck" --headless > "run-$name.log" 2>&1 || true
+            grep -E "direct: frame (pacing|log)" "run-$name.log" | head -3
+          }
+          # the game asks for 240 fps; the host says 40: the engine runs at 25 ms
+          run_bench force240 240 DROIDDECK_DIRECT_FPS_TARGET=40
+          grep -q "direct: frame pacing: target 40 fps, clamp force" run-force240.log
+          python3 "$GITHUB_WORKSPACE/tools/direct/engine/tests/check_framelog_run.py" "$RUNNER_TEMP/fl-force240" 25 2.5
+          # the game asks for 25 fps and the host for 50: the game's 25 is replaced (Performance's 120 over the game's 60)
+          run_bench raise25 25 DROIDDECK_DIRECT_FPS_TARGET=50
+          python3 "$GITHUB_WORKSPACE/tools/direct/engine/tests/check_framelog_run.py" "$RUNNER_TEMP/fl-raise25" 20 3
+          # clamp off: the game's own 25 fps holds although a target is set (the target then only drives the display and the pacer)
+          run_bench off25 25 DROIDDECK_DIRECT_FPS_TARGET=100 DROIDDECK_DIRECT_FPS_CLAMP=off
+          python3 "$GITHUB_WORKSPACE/tools/direct/engine/tests/check_framelog_run.py" "$RUNNER_TEMP/fl-off25" 40 4
+          # min: a ceiling; the game's lower 25 stays
+          run_bench min25 25 DROIDDECK_DIRECT_FPS_TARGET=100 DROIDDECK_DIRECT_FPS_CLAMP=min
+          python3 "$GITHUB_WORKSPACE/tools/direct/engine/tests/check_framelog_run.py" "$RUNNER_TEMP/fl-min25" 40 4
 # (host job: Maven Central 429s are transient; push again to re-run, workflow_dispatch needs admin rights)

@@ -270,3 +270,28 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - **The PiP window is Lanner's own session, not Steam**; the lab logcat line `wm_pause_activity ... auto-pip` and `isAutoPipEnabled=true` say so. It looked like a Steam notification because Big Picture is what it shows.
 - **zsh noclobber bit again**: `> file` over an existing result file silently kept the stale one, and a test run appeared to repeat an old failure. Use `>|` for re-run output.
 - **`git stash` (bare) was used once** to compare against the base for a test count and popped at once; no loss, but the standing rule is a worktree.
+
+## 2026-11-30, pacing squad (direct/pacing)
+
+- **The box has an Android SDK after all; gradle just does not know where.** The integration squad logged "no SDK on this box, host Kotlin cannot be compiled
+  locally". `ANDROID_HOME=$HOME/Android/Sdk` plus `JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64` (the default JDK 25 has no `JAVA_COMPILER` toolchain for this
+  gradle) runs `:app:testDebugUnitTest`, and with a locally built aar (`tools/direct/engine/build.sh aar`), a folder holding an empty `GodotSharp.dll` and an empty
+  `libSystem.Security.Cryptography.Native.Android.jar` as `-PdirectKitDir`, and `fetch-steamworks-net.sh` output, it compiles the `direct` source set too. That caught two
+  compile errors (hidden `preferredMin/MaxDisplayRefreshRate`, `setFrameRateBoostOnTouchEnabled` newer than compileSdk) before a 2-hour CI cycle.
+- **A static-library member nobody references is not linked**: the JNI function for flushing the frame log sat in its own `.cpp` in `core/config/`; the `.o` was built
+  and `nm` on the final `libgodot_android.so` did not have it. The engine links `libcore.a`; only members that resolve an undefined symbol come in. Fixed by putting
+  the exports in `direct_pacing.cpp`, which `Engine` references. `check_so.sh` now checks the two exports.
+- **Patches that anchor on each other's lines.** `direct_pacing_env.py` anchors on the Swappy interval line that `direct_pacing_target.py` rewrites; run in the other order
+  it fails with "expected ... exactly once, found 0". The folder is applied in name order and the names sort the right way; `test_pacing_patch.py` asserts both the order
+  and every allowed permutation, so a rename that breaks it fails in 1 s, not after 4 minutes of SCons.
+- **`git checkout -- .` in `build.sh` does not remove files a patch added.** A patch that copies new files into the tree must not refuse "already applied" because the
+  file exists; it checks its marker in the tracked files it edits instead.
+- **zsh word-splitting in a test loop**: `set -- $cfg` does not split (known pitfall, memory note); `${=cfg}`. Cost one run of five wrong results that looked like a product
+  failure ("median 6.9 ms"): the engine was running the script's uncapped default because the target never reached it.
+- **`pgrep -f` for the engine to signal**: matched nothing, then `pgrep -x godot | head -1` matched the previous run still alive. Use `$!` of the background job.
+- **The lab's frame data has a subtlety**: a present time ring read every 0.3 s from `dumpsys SurfaceFlinger --latency` has two time columns that are not the same thing
+  (desired and actual present, plus frame-ready); the median "ready to actual present" of 16 to 24 ms is a queue of two to three refreshes, which is why this squad
+  records the engine's own present-call times instead and keeps SurfaceFlinger's ring as a cross-check.
+- **Reading AOSP source answered more than any experiment would have**: `getVsyncPeriod(uid)` and `DisplayInfo.getRefreshRate()` explain why Swappy saw 16.667 ms on
+  a 120 Hz panel; `BaseModeRefreshRateVote`'s comment says outright that `preferredDisplayModeId` does not pin; `RefreshRateSelector` says why an explicit-default vote
+  is not touch-boosted. All of it is on `android.googlesource.com` (`?format=TEXT` returns base64) and `curl` works from this box.

@@ -18,10 +18,12 @@ done
 fail=0
 exports=$("$NM" -D --defined-only "$SO")
 for s in Java_org_godotengine_godot_GodotLib_initialize Java_org_godotengine_godot_GodotLib_step \
-         Java_org_godotengine_godot_GodotLib_setup Java_org_godotengine_godot_GodotLib_newcontext; do
+         Java_org_godotengine_godot_GodotLib_setup Java_org_godotengine_godot_GodotLib_newcontext \
+         Java_com_droiddeck_launcher_direct_DirectPacingNative_nativeSetTarget Java_com_droiddeck_launcher_direct_DirectPacingNative_nativeFlushFrameLog; do
   case "$exports" in *" T $s"*) ;; *) false ;; esac || { echo "check_so: missing export $s" >&2; fail=1; }
 done
-for s in "native_compat: module loaded" "vkCreateAndroidSurfaceKHR" "SwappyVk_" "libmonosgen-2.0.so" "DROIDDECK_DIRECT_DOTNET_DIR"; do
+for s in "native_compat: module loaded" "vkCreateAndroidSurfaceKHR" "SwappyVk_" "libmonosgen-2.0.so" "DROIDDECK_DIRECT_DOTNET_DIR" \
+         "DROIDDECK_DIRECT_FPS_TARGET" "DROIDDECK_DIRECT_FPS_CLAMP" "DROIDDECK_DIRECT_PACER" "DROIDDECK_DIRECT_FRAMELOG"; do
   grep -qa -- "$s" "$SO" || { echo "check_so: string not found: $s" >&2; fail=1; }
 done
 [ $fail = 0 ] && echo "check_so: ok"

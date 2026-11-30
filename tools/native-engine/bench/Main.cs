@@ -32,6 +32,9 @@ public partial class Main : Node2D
     public override void _Ready()
     {
         _startMs = Time.GetTicksMsec();
+        // Direct's CI (docs/direct/pacing-1.md): play the game that sets its own frame limit after the engine started, as Slay the Spire 2 does.
+        var gameLimit = System.Environment.GetEnvironmentVariable("BENCH_GAME_MAX_FPS");
+        if (!string.IsNullOrEmpty(gameLimit) && int.TryParse(gameLimit, out var limit)) Engine.MaxFps = limit;
         for (int i = 0; i < 400; i++)
         {
             var c = new Card { Id = i, Name = $"Card_{i % 75}+{i / 75}", Cost = i % 4, Dmg = 3 + i % 11 };

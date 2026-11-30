@@ -7,7 +7,6 @@ import android.system.Os
 import android.os.SystemClock
 import android.widget.Toast
 import android.util.Log
-import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -37,6 +36,7 @@ class DirectEngineActivity : GodotActivity() {
     /** Made in onCreate, after the launch environment is set (the joypad number is one of its switches). */
     private lateinit var pad: DirectPad
     private var probe: DirectPadProbeRunner? = null
+    private var pacing: DirectPacingHost? = null
     private var saveGuard: DirectSaveGuard.Monitor? = null
     private var saveGuardMode = DirectSaveGuard.Mode.OFF
     @Volatile private var saveGuardStop = false
@@ -69,7 +69,9 @@ class DirectEngineActivity : GodotActivity() {
         startSaveGuard()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onCreate(savedInstanceState)
-        requestedRefreshHz()?.let { requestRefreshRate(it) }
+        // The frame target (docs/direct/pacing-1.md): the launcher resolved it into the environment; this follows the power state and the thermal headroom.
+        pacing = runCatching { DirectPacingHost(this, File(filesDir, "direct/logs").also { it.mkdirs() }).also { it.start() } }
+            .onFailure { Log.e(TAG, "frame pacing host not started", it) }.getOrNull()
         if (intent.getBooleanExtra(EXTRA_ON_SCREEN_PAD, true)) addPad(intent.getStringExtra(DirectEngine.EXTRA_APP_ID))
         // The press-to-screen probe (DirectPadProbe): idle until the app's own agent provider sends a request.
         probe = DirectPadProbeRunner(this, pad) { findSurface(window.decorView) }.also { it.register() }
@@ -104,40 +106,15 @@ class DirectEngineActivity : GodotActivity() {
         }
     }
 
-    private fun requestedRefreshHz(): Float? =
-        Os.getenv(ENV_REFRESH_HZ)?.toFloatOrNull()?.takeIf { it > 0f }
-
-    @Suppress("DEPRECATION")
-    private fun requestRefreshRate(hz: Float) {
-        val mode = windowManager.defaultDisplay.supportedModes.filter { kotlin.math.abs(it.refreshRate - hz) < 0.5f }?.maxByOrNull { it.physicalWidth }
-        window.attributes = window.attributes.also {
-            it.preferredRefreshRate = hz
-            if (mode != null) it.preferredDisplayModeId = mode.modeId
-        }
-        Log.i(TAG, "asked the window for ${hz} Hz, mode ${mode?.modeId}")
-    }
-
-    private fun voteFrameRate(root: View, hz: Float): Boolean {
-        if (root is android.view.SurfaceView) {
-            if (Build.VERSION.SDK_INT >= 30 && root.holder.surface.isValid) {
-                root.holder.surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-                Log.i(TAG, "surface.setFrameRate($hz)")
-                return true
-            }
-            return false
-        }
-        if (root is ViewGroup) for (i in 0 until root.childCount) if (voteFrameRate(root.getChildAt(i), hz)) return true
-        return false
-    }
-
     override fun onGodotMainLoopStarted() {
         Log.i(TAG, "engine main loop started")
-        requestedRefreshHz()?.let { hz -> runOnUiThread { voteFrameRate(window.decorView, hz) } }
+        pacing?.onMainLoopStarted()
         godot?.runOnRenderThread { pad.connect() }
     }
 
     override fun onGodotForceQuit(instance: Godot) {
         Log.i(TAG, "engine asked to quit")
+        pacing?.stop()
         finishSaveGuard()
         pad.disconnect()
         super.onGodotForceQuit(instance)
@@ -145,6 +122,7 @@ class DirectEngineActivity : GodotActivity() {
 
     override fun onDestroy() {
         probe?.unregister()
+        pacing?.stop()
         finishSaveGuard()
         controls?.releaseAll()
         bridge?.stop()
@@ -216,7 +194,6 @@ class DirectEngineActivity : GodotActivity() {
         const val EXTRA_ENVIRONMENT = "direct_environment"
         const val EXTRA_DOTNET_DIR = "direct_dotnet_dir"
         const val EXTRA_ON_SCREEN_PAD = "direct_on_screen_pad"
-        const val ENV_REFRESH_HZ = "DROIDDECK_DIRECT_REFRESH_HZ"
         private const val CRYPTO_LIBRARY = "libSystem.Security.Cryptography.Native.Android.so"
         private const val MONO_RUNTIME_LIBRARY = "libmonosgen-2.0.so"
         private const val MONO_MARSHAL_COMPONENT = "libmono-component-marshal-ilgen.so"
