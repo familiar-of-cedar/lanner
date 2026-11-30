@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lanner Direct, mono-init: a TEST-ONLY startup hook of our own (no game code; never packaged). Inside a running
+       Direct engine it waits for the game's assembly, then performs the harness's steps on the engine's main thread, so
+       a step such as "call the game's essential initialisation" runs with the real engine underneath. Used only by
+       run_engine_probe.sh on the owner's machine, against the owner's installed copy. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>MonoInitProbe</AssemblyName>
+    <RootNamespace>Lanner.Direct.MonoInit</RootNamespace>
+    <Nullable>disable</Nullable>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <DefineConstants>$(DefineConstants);PROBE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../harness/Program.cs" Link="HarnessSteps.cs" />
+    <ProjectReference Include="../preinit/Lanner.Direct.PreInit.csproj" />
+  </ItemGroup>
+</Project>

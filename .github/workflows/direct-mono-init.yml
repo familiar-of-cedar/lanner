@@ -1,0 +1,45 @@
+name: Direct pre-init (static-constructor order on Mono)
+
+# tools/direct/mono-init (docs/direct/mono-init-1.md): the pre-init assembly that Direct's kit carries, tested on a
+# synthetic assembly of our own that has the same ordering hazard as the game: fine on CoreCLR, throws on Mono, fixed by
+# the pre-init as a startup hook, untouched on CoreCLR. Runs under the SDK's CoreCLR and under the desktop Mono runtime
+# pack of the 9.0 line from NuGet (9.0.0-preview.7, the last one published for linux-x64). No game file is involved:
+# the checks against an installed copy are local only (run_tests.sh with a second argument).
+
+on:
+  push:
+    branches: ['direct/**']
+    paths: ['tools/direct/mono-init/**', '.github/workflows/direct-mono-init.yml']
+  pull_request:
+    paths: ['tools/direct/mono-init/**', '.github/workflows/direct-mono-init.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: direct-mono-init-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Synthetic hazard under CoreCLR and Mono, with and without the pre-init
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Tests
+        run: |
+          set -euo pipefail
+          tools/direct/mono-init/run_tests.sh "$RUNNER_TEMP/mono-init" || { tail -n 30 "$RUNNER_TEMP"/mono-init/logs/s-*.log | cut -c1-600; exit 1; }
+          grep -h "direct-preinit:" "$RUNNER_TEMP/mono-init/logs/s-mono-fixed.log"
+      - name: The tree stays clean (no bin/obj from the builds) and holds no game file
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          ! git ls-files tools/direct/mono-init | grep -Ei '\.(dll|so|pck)$'

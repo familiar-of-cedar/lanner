@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lanner Direct pre-init: a small managed assembly of our own (GPLv3, no game code, no reference to any game
+       assembly) that the .NET runtime runs as a startup hook (runtime property STARTUP_HOOKS=Lanner.Direct.PreInit)
+       before any game code. On Mono it reorders the game's generated list of model types so that the model database
+       can be filled in that order (docs/direct/mono-init-1.md); on CoreCLR it does nothing. Travels in the Direct kit. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Lanner.Direct.PreInit</AssemblyName>
+    <RootNamespace>Lanner.Direct.PreInit</RootNamespace>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Version>1.0.0</Version>
+    <Copyright>Lanner contributors; GPL-3.0-only</Copyright>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lanner Direct, mono-init: a made-up "game" of our own that has the same shape as the hazard (a generated list of
+       model types, a database filled from it by Activator.CreateInstance, models whose static field initialisers read
+       the database). No game code. The tests run it under CoreCLR and under Mono, with and without the pre-init. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Synthetic</AssemblyName>
+    <RootNamespace>Synthetic</RootNamespace>
+    <Nullable>disable</Nullable>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+</Project>
