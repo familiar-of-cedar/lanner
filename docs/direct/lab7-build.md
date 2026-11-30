@@ -5,11 +5,18 @@ One branch with everything the three squads fixed after lab run 6, plus the host
 | | |
 |---|---|
 | branch | `direct/lab7`, from `direct/mono-init` with `direct/save-time` and `direct/steam-followups` merged in (history kept; the only conflict was `docs/FRICTION_LOG.md`, every section kept) |
-| code head | @@CODE_HEAD@@ |
-| engine build | Direct engine build run @@ENGINE_RUN@@ (green: save-time regression, Android arm64 engine, host compile and unit tests, desktop proof) |
-| other workflows | Direct Steam shim and proxy run @@STEAM_RUN@@, Direct pre-init run @@PREINIT_RUN@@ (both green) |
-| APK | Build APK run @@APK_RUN@@, `direct_engine_run=@@ENGINE_RUN@@`; artifact `droiddeck-apk` |
-| files | `~/projects/droiddeck/output/lab7/ci/` with `SHA256SUMS` (the hashes are in the run summary of the issue #14 comment) |
+| code head | 5998a7c5d (the docs commits on top do not touch any workflow path) |
+| engine build | Direct engine build run 46421586268 (green: save-time regression, Android arm64 engine, host compile and unit tests, desktop proof) |
+| other workflows | Direct Steam shim and proxy run 46421586425, Direct pre-init run 46421586299 (both green) |
+| APK | Build APK run 46425991165 (green on the second attempt: the first stopped on an apt fetch for libtalloc-dev, `rerun --failed`), `direct_engine_run=46421586268`; artifact `droiddeck-apk` |
+| files | `~/projects/droiddeck/output/lab7/ci/` (`apk/app-release.apk`, `steam-arm64/host/` proxy + `lanner-steam-run`, `steam-x86_64/android-arm64/libsteam_api.so` the bionic shim, `engine/`), `SHA256SUMS`, `RUNS.txt` |
+| APK sha256 | `4c7c88adb7bf69c8426f685465bd1a1e05479a350a4b3b82c67d79c7ff900735` |
+
+What was checked in the APK (`unzip`, `aapt2 dump badging`, `apksigner verify --print-certs`): `package chat.comb.lanner versionCode 19 versionName 0.7.1`, signer SHA-256 `a40da80a...f5dc` (verifies);
+`lib/arm64-v8a/libgodot_android.so` has the same ELF build id (`78de52594bb61633`) as the engine run's library and contains the string `DROIDDECK_DIRECT_CTIME_FLOOR`, which only the
+`android_direct_mtime` patch adds (the engine job's step "The save-time patch is in the tree the library was built from" asserts `android_direct_mtime.py` in `drivers/unix/file_access_unix.cpp` before the library is
+packed); `assets/direct/kit.zip` holds `Lanner.Direct.PreInit.dll` (sha256 `882ea20e...f756e5`, the file mono-init-1 tested); `assets/direct/managed/Steamworks.NET.dll` (release 2024.8.0, sha256 `7ea3fb92...fcbfc`) with `Steamworks.NET.LICENSE.txt`.
+Note the bionic shim is inside the artifact named `direct-steam-x86_64`, at `android-arm64/libsteam_api.so`.
 
 Base for the lab: Lanner 0.7.1, versionCode 19, signing certificate SHA-256 `a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc`
 (the build on the phone), so `adb install -r` keeps data and sign-in.
