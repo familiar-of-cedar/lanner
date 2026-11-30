@@ -94,6 +94,9 @@ object Experiments {
     /** Slay the Spire 2 runs as an Android process of this app on Lanner's Android engine build ([com.droiddeck.launcher.direct.DirectEngine]);
      *  only in builds that carry the engine. App-side: the guest ignores it. */
     const val DIRECT_ENGINE = "direct-engine"
+    /** Native engine: input events a game re-sends from its per-frame step, and joypad events, are delivered in the
+     *  frame that read them instead of the next (docs/direct/input-1.md). */
+    const val INPUT_SAME_FRAME = "input-same-frame"
 
     class Switch(val id: String, @StringRes val label: Int)
 
@@ -144,6 +147,7 @@ object Experiments {
         Switch(PRESENT_DMABUF, R.string.exp_present_dmabuf),
         Switch(BRIDGE_DEFAULT, R.string.exp_bridge_default),
         Switch(DIRECT_ENGINE, R.string.exp_direct_engine),
+        Switch(INPUT_SAME_FRAME, R.string.exp_input_same_frame),
     )
 
     /** At most one of each group is on. */
@@ -164,7 +168,8 @@ object Experiments {
         NATIVE_INVENTORY, FREE_MEMORY, HYBRIS_INDEX, FEX_L1, HYBRIS_INDEX_SESSION, NATIVE_ENGINE,
         DXVK_ARM64EC, COMPOSITE_TIMING, DOTNET_R2R, FEX_CODE_BUFFER, FEX_SAMPLE, DOTNET_R2R_GENERICS, DOTNET_R2R_BUBBLE,
         FPS_30, WEBHELPER_TRIM, FEX_SMAPS, GODOT_VERBOSE, TEX_ASTC, TEX_HALF, FEX_TRIM,
-        FEX_CACHE_KEEP, PE_ALIGN, VK_BLOCKS_64, NATIVE_R2R, GODOT_RENDER_THREAD, PRESENT_DMABUF, BRIDGE_DEFAULT, DIRECT_ENGINE)
+        FEX_CACHE_KEEP, PE_ALIGN, VK_BLOCKS_64, NATIVE_R2R, GODOT_RENDER_THREAD, PRESENT_DMABUF, BRIDGE_DEFAULT, DIRECT_ENGINE,
+        INPUT_SAME_FRAME)
 
     /** A fresh install and "Turn everything on": all but layer-fence (two-frames instead) and the frame cap. */
     val defaults = setOf(GODOT_RENDER, WARMUP, LAUNCH, COMPAT_QUIET, MEMORY, ADPF_ALL, TWO_FRAMES, ONE_LIMITER, NATIVE_HZ,

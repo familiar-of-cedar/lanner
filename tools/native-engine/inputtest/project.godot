@@ -1,0 +1,11 @@
+; Input-to-frame timing on our template: which frame answers a pad press (no game files).
+config_version=5
+
+[application]
+config/name="InputTest"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.5", "Forward Plus")
+
+[display]
+window/size/viewport_width=320
+window/size/viewport_height=240
