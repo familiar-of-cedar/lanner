@@ -454,7 +454,7 @@ class RepeatsTest(unittest.TestCase):
     def test_detectable_differences(self):
         self.assertEqual(benchlib.detectable(2.0, 1), {"pairs": 1, "scale": "abs", "se": 2.83, "excludes_zero_from": 5.54, "power80_from": 7.92})
         self.assertEqual(benchlib.detectable(2.0, 6)["excludes_zero_from"], 2.26)
-        one = benchlib.detectable(benchlib.NOISE_SD_LOG_P99, 1, "log")
+        one = benchlib.detectable(0.052, 1, "log")
         self.assertEqual((one["excludes_zero_from"], one["excludes_zero_from_percent"], one["power80_from_percent"]), (0.1441, 15.5, 22.86))
         self.assertEqual([benchlib.detectable(0.052, pairs, "log")["excludes_zero_from_percent"] for pairs in (3, 6)], [8.68, 6.06])
 
@@ -490,7 +490,7 @@ class RepeatsTest(unittest.TestCase):
 
     def test_stopping_rule(self):
         decide = benchlib.confirm_decision
-        floor = benchlib.NOISE_SD_LOG_P99
+        floor = 0.052
         clear = {"diff": -0.19, "excludes_zero": True}
         small = {"diff": -0.03, "excludes_zero": True}
         none = {"diff": -0.01, "excludes_zero": False}

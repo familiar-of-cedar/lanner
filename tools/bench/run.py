@@ -1911,7 +1911,7 @@ def main() -> int:
     parser.add_argument("--min-pairs", type=int, default=3)
     parser.add_argument("--noise-sd", type=float, default=benchlib.NOISE_SD_LOG_P99,
                         help="confirm: run-to-run sd of one arm's log(animation p99) from earlier repeats (docs/bench/RESULTS.md; "
-                             "0.052 is 5.3 %%); 0 turns that check off")
+                             "0.025 is 2.5 %%); 0 turns that check off")
     parser.add_argument("--seed", type=int, default=benchlib.CONFIRM_SEED)
     parser.add_argument("--keep-running", action="store_true", help="confirm: leave the last arm's session up")
     parser.add_argument("--cool-below", type=float, default=0, metavar="C", help="sweep/confirm: before each arm wait until the battery is under C degrees (0: do not wait)")

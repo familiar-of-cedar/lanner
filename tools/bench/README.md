@@ -21,13 +21,14 @@ through `adb` and `tools/droiddeckctl`.
 | `--xcheck` | fight: also take the screen-recording cross-check of two real flicks |
 | `--keep-config` | do not put the route and switches back after the run |
 
-Three modes, one command each (times for the native engine; "INFERRED" ones have not run on the phone yet):
+Four modes, one command each (times for the native engine, measured on the Pixel 10a in lab 4):
 
 | Mode | Command | Time |
 |---|---|---|
 | `full` (default): one launch, one fight, everything captured | `tools/bench/run.py --scenario fight --path native --route bridge --name fight-1` | 7.3 minutes an arm (measured, 11 runs) |
-| `screen`: "is it promising?" | `tools/bench/run.py --mode screen --scenario fight --path native --route bridge --name screen-1` | INFERRED: 1.4 minutes a fight, so 4.5 minutes for the default 3 fights and 1.6 with `--reps 1`; add 1.5 minutes when it has to start a session, 0.8 when only the game |
-| `confirm`: "is it actually good?" | `tools/bench/run.py --mode confirm --scenario fight --path native --route bridge --a "" --b "godot-render-thread" --name confirm-1` | INFERRED: 10 minutes a pair with 3 fights an arm (5 with `--reps 1`), 3 to 6 pairs |
+| `screen`: "is it promising?" | `tools/bench/run.py --mode screen --scenario fight --path native --route bridge --name screen-1` | 1.5 minutes a fight (1.9 with `--with-latency 20`); 3 fights with latency took 7.6 minutes from IDLE: 1.5 minutes to start the session and the game, 0.5 to pull logs; a launch-level change adds 0.8 |
+| `confirm`: "is it actually good?" | `tools/bench/run.py --mode confirm --scenario fight --path native --route bridge --a "" --b "godot-render-thread" --name confirm-1` | about 10 minutes a pair with 3 fights an arm when the arms share the launch; every session restart (a cool-down, a route or session-level switch) adds 1.5 |
+| `sweep`: "which frame cap?" | `tools/bench/run.py --mode sweep --scenario fight --path native --route bridge --caps 30,40,60,120 --rounds 2 --reps 3 --warmup-reps 1 --with-latency 30 --cool-below 36 --max-thermal-status 3 --name sweep-1` | about 20 minutes an arm with the cool-down (6 of them), so 80 minutes a round of four caps |
 
 A full fight arm takes about 7 minutes (8 on Proton), a menu arm about 9. The exit code is 0 for a complete run and 1 for an aborted
 one; an aborted run still stops the session, pulls the logs, restores the switches and writes `summary.json`
@@ -129,11 +130,11 @@ control: exp(delta) - 1, with a 95 % bootstrap interval (pairs resampled, then e
 
 It stops when the p99 interval excludes 0, at least `--min-pairs` (3) are done **and** the log difference is at least
 what the earlier noise floor lets that many pairs see: 1.96 x `--noise-sd` x sqrt(2 / pairs). `--noise-sd` is the
-run-to-run standard deviation of one arm's log(p99), default **0.052** (5.3 %: the pooled value of the five
-native + bridge pairs in `docs/bench/RESULTS.md`), which makes the guard 8.7 % at three pairs and 6.1 % at six; 0
-turns it off. Otherwise it stops after `--max-pairs` (6). The guard matters: simulated with log-normal noise of
-that size and no real difference, the interval alone stops falsely in 38 % of campaigns, with the guard in 9 %; a
-real 5 % change is called in 44 %, 8 % in 79 %, 13 % in 99.6 %. At the end it stops the session and restores
+run-to-run standard deviation of one arm's log(p99), default **0.025** (lab 4: 3 warm fights per arm give 1.7 % inside one
+launch and 2.0 to 2.4 % across launches; the earlier 0.052 came from full-mode runs, one cold fight per launch), which makes
+the guard 4.0 % at three pairs and 2.8 % at six; 0 turns it off. Otherwise it stops after `--max-pairs` (6). The guard matters:
+the simulation in `docs/research/bench-devloop-1.md` (log-normal noise, no real difference) stopped falsely in 38 % of campaigns on
+the interval alone and in 9 % with the guard, at the old 0.052 noise. At the end it stops the session and restores
 everything (`--keep-running` leaves it).
 
 `<name>/summary.json`:
@@ -305,3 +306,36 @@ the session without the game's own Quit (see Limits) until the game versions mat
   offline`, written when a game starts) is in the pulled archive, not checked live.
 - Debugging tools must be on for the latency probe, env lines and the native engine's counters inside the
   window; without it use `--latency-count 0`.
+
+## Frame-cap sweep (`--mode sweep`, `--fps-cap`, `cap:N`)
+
+The cap is the native engine's `fps_limit` in `settings.save` (and `.backup`); it is a launch-level change. The first change
+copies both files to `/root/lab4-settings-backup/` in the container, every change checks the written value and hash, and the end
+of the run, `--stop` and a failed run put the copies back and compare hashes (`cap_log` in the summary). A confirm arm can say
+`cap:30`. `--with-power` adds the average watts of the phone's power rails over each fight (Perfetto `android.power`, summed over
+`power.rails.*`, trimmed to the fight window; needs `trace_processor_shell`, which `pip install perfetto` fetches into
+`~/.local/share/perfetto/prebuilts/`). The rails measure the phone whether or not USB is attached.
+
+Per fight the summary has pacing against the cap in `frames.animation`: `over_1p5x_pct` (share of frames over 1.5x the cap's
+interval), `p99_over_target`, and `uneven_pct` (judder: share of consecutive frames whose interval in display ticks differs from
+the one before; 0 for a clean 30 or 60 cadence, high for a 40 cap on a 60 Hz output). The session's output is 60 Hz
+(`refreshHz`), so for a cap above 60 `tools/bench/sweep_report.py` takes the longer of the cap's interval and one 60 Hz tick as the
+target. `sweep_report.py DIR...` prints the table over any number of sweep folders and the profile choice by
+`benchlib.choose_profiles` (Performance: best press-to-screen among clean caps; Battery: lowest watts among clean caps within 10 ms
+of Performance and no more frames over 50 ms a minute).
+
+A game left running at its menu holds the battery near 39 C, so `--cool-below C` ends the kept session and waits (about 6 minutes
+from 39.5 to 36) before each arm; without it a long campaign reaches thermal status 2 and stops at the default
+`--max-thermal-status 2`. At cap 120 the last fight of an arm reaches 39 to 40 C (status 2), so sweeps use `--max-thermal-status 3`
+and the per-fight `thermal_end` records what each fight ran at.
+
+## How to run a screen arm or a confirm run (what worked)
+
+1. Debugging tools On (Setup > Diagnostics, a real tap). Profile 3 (the bench profile) unparked and selected in the game's
+   profile screen once; the bench refuses any other badge.
+2. Back up the saves first (hash manifest before and after: `docs/research/mali-10a-lab-3.md` section 9 describes the method).
+3. `tools/bench/run.py --mode screen ... --reps 3 --warmup-reps 1` from IDLE; the first fight of a launch is 4 to 6 % high in
+   p99 (`cold`), so use a warm-up fight or leave it out of the comparison.
+4. End with `--stop` (or `--stop-after`) so the session, the cap and the switches are put back.
+5. A run that dies leaves a session up with no marker: quit the game from its menu, `droiddeckctl stop`, put `settings.save` back
+   from `/root/lab4-settings-backup/` and check the hash.

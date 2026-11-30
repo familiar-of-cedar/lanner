@@ -865,8 +865,8 @@ CONFIRM_METRICS = ("anim_p99_ms", "press_p50_ms", "over50_per_min", "anim_fps", 
 METRIC_SCALE = {"anim_p99_ms": "log", "press_p50_ms": "log", "over50_per_min": "log1p", "anim_fps": "abs",
                 "mem_available_mb": "abs"}
 LOG_FIELD = {"anim_p99_ms": "log_anim_p99", "press_p50_ms": "log_press_p50", "over50_per_min": "log1p_over50"}
-# Pooled run-to-run sd of log(animation p99) over the five native + bridge pairs of labs 1 to 3 (5.3 %).
-NOISE_SD_LOG_P99 = 0.052
+# sd of one screen arm's log(animation p99), 3 warm fights, from lab 4 (2.0 to 2.4 % across launches, 1.7 % in one launch). Labs 1 to 3 full-mode runs (one fight per launch, the cold one) gave 0.052.
+NOISE_SD_LOG_P99 = 0.025
 
 
 def to_scale(value, scale: str):
