@@ -94,7 +94,10 @@ class DirectLaunchActivity : Activity() {
             val pacing = DirectPacing.launch(extraEnv, pluggedNow(), plan.paths.logs,
                 java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()))
             Log.i(TAG, "pacing: ${DirectPacing.line("at launch", pacing.target, pacing.target, null, pluggedNow())}; profile ${pacing.setting.profile.name.lowercase()}")
-            val env = DirectEngine.environment(plan, extraEnv + pacing.env)
+            val textures = DirectTex.choose(plan.game.pack, plan.paths.tex, extraEnv)
+            Log.i(TAG, textures.line)
+            // Order: the texture overlay (the user's direct_env wins over it), then the user's, then the pacing launch (it resolved the user's pacing switches itself).
+            val env = DirectEngine.environment(plan, textures.env + extraEnv + pacing.env)
             val library = plan.game.installDir.parentFile?.parentFile?.parentFile  // <library>/steamapps/common/<installdir>
             val mods = DirectMods.find(plan.game.installDir, userDir, library, plan.game.appId)
             if (mods.isNotEmpty()) {

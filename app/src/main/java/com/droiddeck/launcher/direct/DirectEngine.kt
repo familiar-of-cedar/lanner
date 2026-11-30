@@ -63,6 +63,7 @@ object DirectEngine {
         val managed = File(work, "managed/$appId")
         val logs = File(work, "logs")
         val cache = File(work, "cache/$appId")
+        val tex = File(work, "tex/$appId")
         val guestHome = File(rootfs, GUEST_HOME)
         val primaryLibrary = File(guestHome, ".local/share/Steam")
     }
@@ -150,6 +151,12 @@ object DirectEngine {
         // The same choices the container engine runs with: the game is 2D, Forward+ only costs start-up time.
         "DROIDDECK_NATIVE_RENDERING_METHOD" to "mobile",
         "DROIDDECK_NATIVE_LOG_TIME" to "1",
+        // Shader and pipeline caches of this engine stay out of the save folder it shares with the container engine.
+        ENV_RENDER_CACHE_DIR to File(plan.paths.cache, "render").absolutePath,
+        // Diagnostics that cost nothing while frames are drawn (direct_diag.h); "0" in direct_env turns either off.
+        ENV_TIMELINE to "1",
+        ENV_STALL_DUMP to "10",
+        ENV_STALL_FILE to File(plan.paths.logs, "stall.txt").absolutePath,
         // Pad presses reach the frame that read them (input_same_frame.py; ignored by an engine without that patch).
         "DROIDDECK_NATIVE_INPUT_FLUSH" to "process",
         "SteamAppId" to plan.game.appId,
@@ -157,6 +164,10 @@ object DirectEngine {
     ) + steamDefaults(plan) + extra).let(::withCensus)
 
     const val ENV_USER_DIR = "DROIDDECK_DIRECT_USER_DIR"
+    const val ENV_RENDER_CACHE_DIR = "DROIDDECK_DIRECT_RENDER_CACHE_DIR"
+    const val ENV_TIMELINE = "DROIDDECK_DIRECT_TIMELINE"
+    const val ENV_STALL_DUMP = "DROIDDECK_DIRECT_STALL_DUMP"
+    const val ENV_STALL_FILE = "DROIDDECK_DIRECT_STALL_FILE"
     const val ENV_STEAM_SOCKET = "LANNER_STEAM_SOCKET"
     const val ENV_STEAM_ROOT_PREFIX = "LANNER_STEAM_ROOT_PREFIX"
     /** The socket as the container's launcher names it (`lanner-steam-run --socket`). */
