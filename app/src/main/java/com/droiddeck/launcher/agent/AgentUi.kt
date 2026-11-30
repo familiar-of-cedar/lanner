@@ -21,7 +21,14 @@ import java.util.concurrent.atomic.AtomicReference
 
 object AgentUi {
     private const val TIMEOUT_MS = 5_000L
-    private const val GATE_TAG = "setting-agent-commands"
+    /**
+     * Controls only a hand on the phone may touch: Debugging tools, Install updates over Wireless debugging, Remote
+     * control and its pairing. Both screens' tags (the registry's "setting-<id>" and the older "setting-<key>") and the
+     * registry row that holds each, so a touch anywhere on the row is refused.
+     */
+    internal val GATED_TAGS = setOf(
+        "setting-agent-commands", "setting-kadb-install", "setting-remote-control",
+    ) + com.droiddeck.launcher.settings.SettingsRegistry.PHONE_ONLY_IDS.flatMap { listOf("setting-$it", "registry-$it") }
 
     fun handle(request: JSONObject): JSONObject = when (val op = request.optString("op", "dump")) {
         "dump" -> onMain { dump(request.optBoolean("all")) }
@@ -53,15 +60,15 @@ object AgentUi {
         x >= o[0] && y >= o[1] && x < o[0] + w.width && y < o[1] + w.height
     }
 
-    /** Refuses a touch on the Debugging tools switch, which is turned on only by a hand on the device. */
+    /** Refuses a touch on a phone-only switch ([GATED_TAGS]), which is turned on only by a hand on the device. */
     private fun guard(x: Float, y: Float) {
         for ((view, root) in roots()) {
             val o = origin(view)
             fun visit(node: SemanticsNode) {
-                if (node.config.getOrNull(SemanticsProperties.TestTag) == GATE_TAG) {
+                if (node.config.getOrNull(SemanticsProperties.TestTag) in GATED_TAGS) {
                     val b = node.boundsInWindow
                     if (x >= o[0] + b.left && x <= o[0] + b.right && y >= o[1] + b.top && y <= o[1] + b.bottom)
-                        throw AgentException("PROTECTED_CONTROL", "Debugging tools are switched on the device only")
+                        throw AgentException("PROTECTED_CONTROL", "Debugging tools, silent installs and remote control are switched on the device only")
                 }
                 node.children.forEach(::visit)
             }
@@ -230,8 +237,8 @@ object AgentUi {
         val index = request.optInt("index", 0)
         val (node, origin) = matches.getOrNull(index)
             ?: throw AgentException("NO_SUCH_NODE", "No node with ${if (tag != null) "tag '$tag'" else "text '$text'"} (${matches.size} found)")
-        if (generateSequence(node) { it.parent }.any { it.config.getOrNull(SemanticsProperties.TestTag) == GATE_TAG }) {
-            throw AgentException("PROTECTED_CONTROL", "Debugging tools are switched on the device only")
+        if (generateSequence(node) { it.parent }.any { it.config.getOrNull(SemanticsProperties.TestTag) in GATED_TAGS }) {
+            throw AgentException("PROTECTED_CONTROL", "Debugging tools, silent installs and remote control are switched on the device only")
         }
         action(node)
         return JSONObject().put("matches", matches.size).put("node", describe(node, origin))

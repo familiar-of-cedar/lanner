@@ -35,7 +35,7 @@ class RemoteSettingsTest {
         val inSection = call("settings.list", """{"section":"sound"}""").getJSONArray("settings")
         assertTrue(inSection.length() in 1 until SettingsRegistry.all.size)
         val remoteOnly = call("settings.list", """{"remoteOnly":true}""").getInt("count")
-        assertEquals(SettingsRegistry.all.size - 2, remoteOnly)
+        assertEquals(SettingsRegistry.all.size - SettingsRegistry.PHONE_ONLY_IDS.size, remoteOnly)
     }
 
     @Test
@@ -79,7 +79,7 @@ class RemoteSettingsTest {
     @Test
     fun theBridgeCannotReachTheKillSwitchEither() {
         AgentAccess.setCommandsEnabled(context, true)
-        for (file in listOf("agent", "agent_remote", "agent_remote_pair")) {
+        for (file in listOf("agent", "agent_remote", "agent_remote_pair", "kadb_install")) {
             try {
                 AgentPrefs.set(context, file, "enabled", "bool", "true")
                 fail("$file writable")
@@ -91,18 +91,71 @@ class RemoteSettingsTest {
     }
 
     @Test
-    fun debuggingToolsCanBeSetRemotelyAndEveryChangeIsLogged() {
+    fun debuggingToolsAndSilentInstallsCannotBeSetRemotelyAndTheAttemptIsLogged() {
         RemoteSettingsLog.file(context).delete()
-        val on = call("settings.set", """{"id":"${SettingsRegistry.DEBUGGING_TOOLS}","value":true}""")
-        assertTrue(on.toString(), on.getBoolean("ok"))
-        assertTrue(AgentAccess.commandsEnabled(context))
-        val off = call("settings.set", """{"id":"${SettingsRegistry.DEBUGGING_TOOLS}","value":false}""")
-        assertTrue(off.getBoolean("ok"))
+        for (id in listOf(SettingsRegistry.DEBUGGING_TOOLS, SettingsRegistry.KADB_INSTALL)) {
+            val r = call("settings.set", """{"id":"$id","value":true}""")
+            assertFalse(r.toString(), r.getBoolean("ok"))
+            assertEquals("PHONE_ONLY", code(r))
+            assertTrue(r.getJSONObject("error").getString("message").contains("only be changed on the phone"))
+            // Neither another value type nor a missing value gets past the refusal.
+            assertEquals("PHONE_ONLY", code(call("settings.set", """{"id":"$id","value":"on"}""")))
+            assertEquals("PHONE_ONLY", code(call("settings.set", """{"id":"$id"}""")))
+        }
         assertFalse(AgentAccess.commandsEnabled(context))
+        assertFalse(com.droiddeck.launcher.update.KadbInstaller.enabled(context))
         val lines = RemoteSettingsLog.lines(context)
-        assertEquals(2, lines.size)
-        assertTrue(lines[0], lines[0].contains("diag.debugging_tools false -> true") && lines[0].contains("guest shell"))
-        assertTrue(lines[1], lines[1].contains("true -> false"))
+        assertEquals(6, lines.size)
+        assertTrue(lines[0], lines[0].contains("diag.debugging_tools REFUSED") && lines[0].contains("phone only"))
+        assertTrue(lines[3], lines[3].contains("diag.kadb_install REFUSED"))
+    }
+
+    @Test
+    fun theTwoSettingsStillShowAndAreFlaggedPhoneOnly() {
+        for (id in listOf(SettingsRegistry.DEBUGGING_TOOLS, SettingsRegistry.KADB_INSTALL)) {
+            val got = call("settings.get", """{"id":"$id"}""").getJSONObject("setting")
+            assertFalse(got.getBoolean("remote"))
+            assertTrue(got.getString("phoneOnlyReason").isNotBlank())
+            assertTrue(id in SettingsRegistry.PHONE_ONLY_IDS)
+        }
+    }
+
+    @Test
+    fun theSettingsScreenStillSwitchesThemLocally() {
+        // The phone's own screen calls the setting's write; that path is unchanged and is the only way on.
+        val debugging = SettingsRegistry.find(SettingsRegistry.DEBUGGING_TOOLS)!!
+        assertEquals(null, debugging.write(context, true))
+        assertTrue(AgentAccess.commandsEnabled(context))
+        AgentAccess.requireCommands(context)
+        // and a command that needs them works while they are on, e.g. reading a preference file through the bridge
+        assertTrue(AgentPrefs.get(context, "agent_remote").has("values"))
+        assertEquals(null, debugging.write(context, false))
+        assertFalse(AgentAccess.commandsEnabled(context))
+        val kadb = SettingsRegistry.find(SettingsRegistry.KADB_INSTALL)!!
+        assertEquals(null, kadb.write(context, true))
+        assertTrue(com.droiddeck.launcher.update.KadbInstaller.enabled(context))
+        assertEquals(null, kadb.write(context, false))
+        assertFalse(com.droiddeck.launcher.update.KadbInstaller.enabled(context))
+    }
+
+    @Test
+    fun withDebuggingToolsOnTheBridgeStillCannotWriteTheSilentInstallSwitch() {
+        AgentAccess.setCommandsEnabled(context, true)
+        try {
+            AgentPrefs.set(context, "kadb_install", "enabled", "bool", "true")
+            fail("kadb_install writable")
+        } catch (e: AgentException) { assertEquals("PROTECTED_PREFS", e.code) }
+        assertFalse(com.droiddeck.launcher.update.KadbInstaller.enabled(context))
+        AgentAccess.setCommandsEnabled(context, false)
+    }
+
+    @Test
+    fun theUiToolRefusesTheSwitchesTags() {
+        for (tag in listOf("setting-agent-commands", "setting-diag.debugging_tools", "registry-diag.debugging_tools",
+            "setting-diag.kadb_install", "setting-kadb-install", "setting-remote-control", "setting-diag.remote_control")) {
+            assertTrue(tag, tag in com.droiddeck.launcher.agent.AgentUi.GATED_TAGS)
+        }
+        assertFalse("setting-sound.mic" in com.droiddeck.launcher.agent.AgentUi.GATED_TAGS)
     }
 
     @Test

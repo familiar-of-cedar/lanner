@@ -280,3 +280,15 @@ list, reports its SHA-256, and refuses installation until the current session st
 one session; the next session stages the bundled library again. See
 [the profiling workflow](development/proot-performance.md#finding-the-next-fast-path) for timing
 boundaries, build commands, path diagnostics, and A/B validation.
+
+
+## Phone-only settings
+
+Remote control and its pairing, **Debugging tools** and **Install updates over Wireless debugging** can only be changed
+from the phone's own Settings. `settings.set` on any of them answers `PHONE_ONLY`, writes a `REFUSED` line to
+`remote-settings.log` and records a `remote.setting_refused` session event; `settings.get` and `settings.list` still show
+them, flagged `remote: false`. The `ui` tool refuses to click or tap their rows, and `prefs set` refuses the `kadb_install`
+file as it does the agent and remote-control files. Turning Debugging tools on by a tap on the device (including a tap sent by
+`adb shell input` from an authorised USB host) is a device-local action and is unchanged; commands that need Debugging tools
+work as before while it is on. On release builds Debugging tools switch themselves off after 8 hours and at the next reboot;
+lab builds (see release-signing.md) keep them on.

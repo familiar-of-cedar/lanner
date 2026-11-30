@@ -26,9 +26,14 @@ object SettingsRegistry {
     const val REMOTE_CONTROL = "diag.remote_control"
     const val REMOTE_PAIRING = "diag.remote_pairing"
     const val DEBUGGING_TOOLS = "diag.debugging_tools"
+    const val KADB_INSTALL = "diag.kadb_install"
 
-    /** The only settings a remote command can never change, enforced again in [RemoteSettings]. */
-    val PHONE_ONLY_IDS = setOf(REMOTE_CONTROL, REMOTE_PAIRING)
+    /**
+     * The settings a remote command can never change, enforced again in [RemoteSettings]: the remote-control switch and
+     * its pairing, and the two switches that widen what a remote command can reach (the shell behind Debugging tools,
+     * and installs with no prompt). Only a hand on the phone changes them.
+     */
+    val PHONE_ONLY_IDS = setOf(REMOTE_CONTROL, REMOTE_PAIRING, DEBUGGING_TOOLS, KADB_INSTALL)
 
     val sections = listOf(
         Section("look", "Look and feel"),
@@ -43,6 +48,7 @@ object SettingsRegistry {
     )
 
     private val KILL_SWITCH = "This is the owner's kill switch for Claude: it can only be changed on the phone itself."
+    private val WIDENS_REMOTE = "This widens what remote commands can reach, so it can only be changed on the phone itself."
 
     private fun yn(v: Boolean) = if (v) "on" else "off"
 
@@ -300,13 +306,16 @@ object SettingsRegistry {
                 { c -> if (TelemetryUploadSettings.hasToken(c)) "set" else "" },
                 { c, v -> if (v.isBlank()) { TelemetryUploadSettings.clearToken(c); null } else if (TelemetryUploadSettings.setToken(c, v)) null else "not a valid token" },
                 secret = true, advanced = true, note = "Write-only; an empty value forgets the token"),
-            bool("diag.kadb_install", "Install updates over Wireless debugging", "diagnostics", "Installs app updates with no prompt while the phone is idle and charging.", false,
-                KadbInstaller::enabled, KadbInstaller::setEnabled, synonyms = listOf("update", "adb"), advanced = true),
+            Setting(KADB_INSTALL, "Install updates over Wireless debugging", "diagnostics",
+                "Installs app updates with no prompt while the phone is idle and charging.", SettingType.BOOL, false,
+                KadbInstaller::enabled, { c, v -> KadbInstaller.setEnabled(c, v as Boolean); null },
+                synonyms = listOf("update", "adb"), advanced = true, phoneOnly = WIDENS_REMOTE),
             Setting(DEBUGGING_TOOLS, "Debugging tools (guest shell)", "diagnostics",
-                "Lets commands run inside the game's Linux guest. While it is on, Lanner's notification says so, and remote changes of it are logged.",
+                "Lets commands run inside the game's Linux guest and as the app. While it is on, Lanner's notification says so. " +
+                    "Only the phone can switch it, and on release builds it switches itself off after a while.",
                 SettingType.BOOL, false, AgentAccess::commandsEnabled,
                 { c, v -> AgentAccess.setCommandsEnabled(c, v as Boolean); AgentRemote.refreshNotice(c); null },
-                synonyms = listOf("shell", "guest", "adb", "developer"), advanced = true),
+                synonyms = listOf("shell", "guest", "adb", "developer"), advanced = true, phoneOnly = WIDENS_REMOTE),
             Setting(REMOTE_CONTROL, "Remote control", "diagnostics", "Lets Claude's server send signed commands to this phone.", SettingType.BOOL, false,
                 AgentRemote::enabled, { _, _ -> "phone only" }, phoneOnly = KILL_SWITCH, synonyms = listOf("claude", "agent", "remote")),
             Setting(REMOTE_PAIRING, "Pair with Claude", "diagnostics", "Pairs or forgets the server that may send remote commands.", SettingType.ACTION, false,
