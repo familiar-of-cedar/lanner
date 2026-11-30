@@ -111,3 +111,13 @@ Confusion, tool friction and places where the work fought the architecture, as t
   list, order list, test map, the guest's EXPERIMENTS tuple). Every squad that adds one will conflict with the next.
 - **Gradle merged-assets path** is `intermediates/assets/<variant>/merge<Variant>Assets/`, not `merged_assets` (the CI
   assertion was wrong on the first draft; checked against a local build).
+- **A new taskAffinity broke the signed variants' rename list** (CI "Build APK" 46368518156 / 46368520720, test_sign_apk_renames):
+  the Direct activities use `taskAffinity="${applicationId}.direct"`, which `tools/release/sign-apk.sh` must rename per
+  variant (`$P.direct=$pkg.direct`) or all variants would share one task. The guard test did its job; only the manifest
+  author has to remember it. Class names (`.direct.DirectLaunchActivity`) are expanded by the build and renaming only
+  touches exact string-pool matches, so activity resolution is unaffected.
+- **Misleading CI log lines**: "near moved a pixel by 2 steps, more than 0" and "expected stock-a draws < same draws
+  (10 vs 6)" are `##[error]` annotations printed by the batchtest comparator's own negative self-test (the group-1 run
+  ended OK); the 502/504 "Download failed" retries are from a FEX download in a parallel test group (interleaved output)
+  and did not fail it. The only real failure was the single sign-apk test, which is why `group-0.list failed` was printed.
+  Locally, test_zram_preload and test_login1 also fail on this desktop (no zram/NetworkManager bus); they passed in CI.
