@@ -6,14 +6,14 @@ Nothing in it has run on a phone. The lab-7 documents still hold for everything 
 | | |
 |---|---|
 | branch | `direct/lab8`, from `direct/lab7` efa8d5c72; the four branches merged with history kept (see section 1) |
-| code head | @HEAD@ |
-| Direct engine build | run @ENGINE@ (@ENGINE_RESULT@) |
-| Direct Steam shim and proxy | run @STEAM@ (@STEAM_RESULT@) |
-| Direct pre-init | run @PREINIT@ (@PREINIT_RESULT@) |
-| Build APK | run @APK@ with `direct_engine_run=@ENGINE@` (@APK_RESULT@); artifact `droiddeck-apk` |
+| code head | f83a7f679 (engine, shim, host code); 315f12f74 adds only a test fix; the docs commits touch no workflow path |
+| Direct engine build | run 46469182396 (green, all five jobs, on f83a7f679) |
+| Direct Steam shim and proxy | run 46479408619 (green on 315f12f74; 46469182398 green on f83a7f679) |
+| Direct pre-init | run 46469307861 (green, dispatched) |
+| Build APK | run 46479409535 with `direct_engine_run=46469182396` (green on 315f12f74); artifact `droiddeck-apk` |
 | files | `~/projects/droiddeck/output/lab8/ci/` (`apk/`, `engine/` with `libgodot_android.so` and `godot.syms`, `steam-x86_64/android-arm64/libsteam_api.so` the bionic shim, `steam-arm64/host/` the proxy and `lanner-steam-run`), `SHA256SUMS`, `RUNS.txt` |
-| APK | `chat.comb.lanner` versionCode 19 versionName 0.7.1, signer SHA-256 `a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc` (installs in place: `adb install -r`), sha256 @APK_SHA@ |
-| engine build id | @BUILDID@ (the APK's `libgodot_android.so`, the engine artifact's library and the first line of `godot.syms` agree: the stall symbolizer needs exactly these syms) |
+| APK | `chat.comb.lanner` versionCode 19 versionName 0.7.1, signer SHA-256 `a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc` (installs in place: `adb install -r`), sha256 `dfe807b117f87207ff0524191946ffb8cea14d4c315d203839ceb4f0b1f47692` |
+| engine build id | `d0213b7d3daf7213` (the APK's `libgodot_android.so`, the engine artifact's library and the first line of `godot.syms` agree: the stall symbolizer needs exactly these syms) |
 | Steam protocol hash | `c0d71612b84539c7`, **unchanged** from lab 7: a lab-7 shim talks to this proxy and the other way round. The **shim changed** (pad-steam: withheld overlay notice, `LANNER_STEAM_INPUT`), the **proxy changed** (pad-steam census, leftovers' `SteamClient023`), `lanner-steam-run` did not. Stage all three from this run's artifacts anyway |
 | guest agent | `droiddeck-agent` changed (leftovers: reaps adopted orphans). It is part of the APK's container overlay: the container must be on this APK's overlay for check (vii) |
 
@@ -218,7 +218,18 @@ After one quiet start on the real tree (the only one), compare the save-tree man
 
 ## 5. Build and CI
 
-@CI_TABLE@
+| workflow | run | result |
+|---|---|---|
+| Direct engine build | 46469182396 (f83a7f679) | green: save-time regression, pacing tests, Android arm64 engine + aar + kit (with the new input/pacing/frame-log assertions), host compile and 96 unit tests, desktop (stall/timeline, texture path, C# game from the Direct folder, pacing limiter cases) |
+| Direct Steam shim and proxy | 46469182398 (f83a7f679), 46479408619 (315f12f74) | green on x86_64 and arm64 both times |
+| Direct pre-init | 46469307861 | green (workflow_dispatch; its paths are not touched by this branch) |
+| Native engine bench | 46469182276 | green (triggered by the new `tools/native-engine/inputtest` and patch files) |
+| Build APK, first try | 46474355419 (0a77da54c) | **failed in "Python and native regression tests"**: `test_pipewire_helper.test_start_waits_for_the_socket_and_stop_ends_both_daemons`, twice. Cause: the leftovers' `test_adopted_orphans_are_reaped...` sets `PR_SET_CHILD_SUBREAPER` on the test process and never clears it; a later test in the same process then has its daemons adopted by the test process and left as zombies (`kill -0` still succeeds). Reproduced locally (`test_droiddeck_agent` before `test_pipewire_helper`: error; the other order: ok). Fixed in 315f12f74 (`addCleanup` clears the flag). Not an infrastructure flake |
+| Build APK | **46479409535** (315f12f74), `direct_engine_run=46469182396` | **green** |
+
+APK checks: `package chat.comb.lanner versionCode 19 versionName 0.7.1`; signer SHA-256 `a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc`; `lib/arm64-v8a/libgodot_android.so` has build id `d0213b7d3daf7213`, the engine run's library and the first line of `godot.syms`; strings present in it: `DROIDDECK_DIRECT_CTIME_FLOOR`, `DROIDDECK_DIRECT_FPS_TARGET`, `DROIDDECK_DIRECT_FRAMELOG`, `DROIDDECK_DIRECT_SWAPPY_INTERVAL`, `DROIDDECK_DIRECT_STALL_DUMP`, `DROIDDECK_DIRECT_OVERLAY_PACKS`, `DROIDDECK_DIRECT_LOAD_PUMP`, `DROIDDECK_DIRECT_RENDER_CACHE_DIR`, `DROIDDECK_NATIVE_INPUT_FLUSH` and **`input events delivered in their own frame`** (the same-frame patch's marker); `assets/direct/kit.zip` holds `Lanner.Direct.PreInit.dll`; `assets/direct/managed/` has `Steamworks.NET.dll`, `Steamworks.NET.LICENSE.txt`, `managed.json`.
+
+Hashes (`~/projects/droiddeck/output/lab8/ci/SHA256SUMS`): bionic shim `847326b2dfe9...5bab56` (lab 7: `42069349...57e3`, **changed**, protocol hash the same), proxy `ea217b07bc54...17465f` (lab 7: `4a39b179...cc06`, changed), `lanner-steam-run` `f5c965cace3e...9143b6` (unchanged), `libgodot_android.so` `b2ab9aec2198...f9aa`; full values in the file.
 
 ## 6. Not done / known
 
