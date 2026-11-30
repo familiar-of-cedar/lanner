@@ -1,0 +1,25 @@
+# Friction log
+
+Things that cost time or fought the tools while working. Newest last.
+
+## lab-4 (2026-11-29, Pixel 10a, test/lab-4)
+
+- `droiddeckctl run` is not "run a command": it starts a guest program session. A mistyped `run 'ls ...'` started a
+  session (phase STARTING_GUEST) that had to be stopped. Rootfs commands are `native -- /bin/sh -c '...'` (no
+  session) or `guest -- ...` (session up); both take argv, not a shell string.
+- Debugging tools were found On (left by the cut-off earlier lab-4 attempt), not Off as lab-3 reported at its end.
+- The bench cannot select a profile: with Profile 1 selected it refuses ("not touching it"), so Profile 3 has to be
+  selected by hand once in the game's profile screen (tap the badge, tap the card). Screenshot coordinates are in
+  the landscape picture; `input tap` takes the same numbers.
+- `power` is not readable from the shell (`/sys/bus/iio` denied, `dumpsys powerstats meter` prints no values). The
+  power rails are reachable through Perfetto's `android.power` data source with `collect_power_rails`; the trace
+  needs `trace_processor_shell` on the desktop (the `perfetto` pip package downloads it on first use).
+  The rails measure the phone's consumption whether or not USB is attached, so no unplugged run is needed.
+- Screen mode's offline check compared Steam's `User is offline` line with the game launch time, but Steam writes
+  that line when the client starts, not at each game launch. Every relaunch inside a kept session (any launch-level
+  change) failed the check after the whole arm had been played. Fixed by comparing with the session's Steam start
+  and adding a `LogOnResponse` check.
+- A failed screen arm's teardown did not run the config restore, so `settings.save` kept the changed `fps_limit`
+  (found by hash and put back from `/root/lab4-settings-backup/`). Fixed: restore after teardown.
+- Host `sleep N` is blocked and chained shorter sleeps are blocked too; waiting for a background run takes an
+  until-loop with `adb shell sleep 5`, and the completion notice of the loop is the signal.

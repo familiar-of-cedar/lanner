@@ -800,7 +800,7 @@ def offline_evidence(texts: list[str], launched_local: str | None = None, slack_
     (launched_local, the phone's `date '+%F %T'` at the launch request; Steam's logs keep earlier sessions). Steam
     writes `User is offline` when the client starts, not at each game launch: when the game was relaunched inside
     one session, pass session_local (the phone's time at the session's Steam start) and the line must be no older
-    than that. Any `LogOnResponse` line (a logon that reached the servers) fails the evidence."""
+    than that. Any `LogOnResponse` line (a logon that reached the servers) dated at or after that reference fails the evidence (Steam's log keeps earlier, online sessions)."""
     joined = "\n".join(texts)
     setting = re.findall(r"^steam_offline=(\w+)", joined, re.M)
     start = re.findall(r"Start offline - (\d)", joined)
@@ -818,8 +818,12 @@ def offline_evidence(texts: list[str], launched_local: str | None = None, slack_
         if datetime.datetime.strptime(users[-1], "%Y-%m-%d %H:%M:%S") < limit:
             problems.append(f"the last 'User is offline' line ({users[-1]}) is older than the "
                             f"{'session start' if session_local else 'game launch'} ({reference})")
-    if "LogOnResponse" in joined:
-        problems.append("a LogOnResponse line: Steam logged on to its servers")
+    reference = session_local or launched_local
+    logons = re.findall(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\][^\n]*LogOnResponse", joined, re.M)
+    if reference:
+        logons = [at for at in logons if at >= reference]
+    if logons:
+        problems.append(f"a LogOnResponse line at {logons[-1]}: Steam logged on to its servers")
     return {"setting": setting[-1] if setting else None, "start_offline_last": start[-1] if start else None,
             "user_is_offline_last": users[-1] if users else None, "launched_local": launched_local, "session_local": session_local,
             "ok": not problems, "problems": problems}

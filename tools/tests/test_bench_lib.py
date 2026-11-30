@@ -635,5 +635,20 @@ class SweepTest(unittest.TestCase):
         self.assertEqual((row["over_1p5x_pct"], row["watts"], row["press_p50_ms"], row["fights"]), (2.0, 3.0, 90.0, 2))
 
 
+class OfflineEvidenceTest(unittest.TestCase):
+    TEXT = ["steam_offline=true\nStart offline - 1\n[2026-11-29 20:33:56] User is offline\n"
+            "[2026-11-27 17:59:50] [Logging On, 4, 7] [U:1:*****9176] RecvMsgClientLogOnResponse() : 'OK'"]
+
+    def test_old_logon_is_history_and_relaunch_uses_the_session_start(self):
+        ok = benchlib.offline_evidence(self.TEXT, "2026-11-29 20:41:18", session_local="2026-11-29 20:33:30")
+        self.assertTrue(ok["ok"], ok["problems"])
+        self.assertFalse(benchlib.offline_evidence(self.TEXT, "2026-11-29 20:41:18")["ok"])
+
+    def test_new_logon_fails(self):
+        text = self.TEXT[0] + "\n[2026-11-29 20:40:00] [Logging On, 4, 7] RecvMsgClientLogOnResponse() : 'OK'"
+        bad = benchlib.offline_evidence([text], "2026-11-29 20:41:18", session_local="2026-11-29 20:33:30")
+        self.assertFalse(bad["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
