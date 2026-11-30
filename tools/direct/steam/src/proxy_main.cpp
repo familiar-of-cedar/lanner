@@ -46,6 +46,7 @@ std::atomic<bool> g_had_anchor{false};
 std::string g_socket, g_lib;
 uint32_t g_resolved = 0, g_missing = 0;
 int g_wake[2] = {-1, -1};
+std::atomic<uint32_t> *g_census = nullptr;  // LANNER_STEAM_CENSUS=1: calls per method, for the lab
 
 typedef ESteamAPIInitResult (*init_internal_fn)(const char *, SteamErrMsg *);
 typedef ESteamAPIInitResult (*init_flat_fn)(SteamErrMsg *);
@@ -130,6 +131,11 @@ void shutdown_steam_locked()
         shutdown_steam_locked();
     }
     unlink(g_socket.c_str());
+    if (g_census) {
+        for (uint32_t i = 0; i < g_count; i++)
+            if (uint32_t n = g_census[i].load())
+                say("census: %u %s", n, g_names[i]);
+    }
     say("exit %d (%s)", code, why);
     _exit(code);
 }
@@ -298,6 +304,8 @@ void serve(int fd)
         req.resize(h.len);
         if (h.len && !recv_all(fd, req.data(), h.len))
             break;
+        if (g_census && h.method < g_count && g_census[h.method].fetch_add(1) == 0)
+            say("census: first call of %s", g_names[h.method]);
         reply.clear();
         reply.resize(sizeof(RespHeader));
         uint32_t status;
@@ -401,6 +409,8 @@ int main(int argc, char **argv)
         return 64;
     }
     signal(SIGPIPE, SIG_IGN);
+    if (const char *census = getenv("LANNER_STEAM_CENSUS"); census && *census && *census != '0')
+        g_census = new std::atomic<uint32_t>[g_count]();
 
     void *lib = dlopen(g_lib.c_str(), RTLD_NOW | RTLD_GLOBAL);
     if (!lib) {
