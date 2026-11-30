@@ -26,3 +26,6 @@ Confusion, tool friction and places where the work fought the architecture, reco
   binding's ClassLayout table; worth a check in compose.
 - Steam was not running on the desktop, so the brief's optional app-480 smoke test could not be done without
   starting the owner's Steam client, which I did not do.
+- The first probe used the SDK-1.60 versioned accessors (`SteamAPI_SteamApps_v008`); CI showed they are absent with
+  the bridge + 1.65 library. Only CI on arm64 could show it (no arm64 toolchain or library on the desktop). The
+  probe now takes interfaces through `FindOrCreateUserInterface`, as the game does.
