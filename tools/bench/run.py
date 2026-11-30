@@ -1782,6 +1782,15 @@ def cool_down(args: argparse.Namespace) -> None:
     """Wait (idle, between arms) until the battery is under --cool-below degrees so each arm starts from the same heat."""
     if not args.cool_below:
         return
+    if SCREEN_MARKER.exists():
+        reading = subprocess.run(["python3", str(REPO / "tools" / "droiddeckctl"), "--serial", args.serial, "thermal"],
+                                 capture_output=True, text=True, timeout=60).stdout
+        found = re.search(r'"batteryC": ([0-9.]+)', reading)
+        if found and float(found.group(1)) >= args.cool_below:
+            # a game running at its menu keeps the phone hot: the kept session has to end for the cool-down to mean anything
+            stop_args = copy.copy(args)
+            stop_args.mode, stop_args.name = "screen", f"{args.name}/cool-stop-{int(time.time())}"
+            ScreenBench(stop_args).stop_only()
     command = ["python3", str(REPO / "tools" / "droiddeckctl"), "--serial", args.serial, "wait", "cool", "--below", str(args.cool_below),
                "--timeout", "900"]
     started = time.time()
