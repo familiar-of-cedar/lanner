@@ -35,3 +35,6 @@ Confusion, tool friction and places where the work fought the architecture, as t
 - `adb push -L` does not exist; compose's output is plain files/hard links, so a plain push works.
 - CI: `yes | sdkmanager ...` under `set -o pipefail` fails the step when sdkmanager stops reading ("yes: Broken
   pipe"); the first Direct engine run (46352287985) died there after 34 s. Wrapped in a subshell without pipefail.
+- CI: a step's `env: GITHUB_ACTIONS: 'false'` does not override the runner's `GITHUB_ACTIONS=true`, so
+  app/build.gradle still asked for the add-on packs; the error was hidden by `| tail -15` cutting Gradle's first
+  error. `export GITHUB_ACTIONS=false` inside the script works. Two CI rounds (about 40 minutes) for this.

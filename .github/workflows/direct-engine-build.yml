@@ -110,10 +110,11 @@ jobs:
           name: direct-engine-android-arm64
           path: ${{ runner.temp }}/artifact
       - name: Compile and test
-        env:
-          GITHUB_ACTIONS: 'false'  # app/build.gradle wants the add-on packs in a CI build; this job only compiles
         run: |
           set -euo pipefail
+          # app/build.gradle wants the add-on packs in a CI build; this job only compiles. A step's env cannot
+          # override GITHUB_ACTIONS, the shell can.
+          export GITHUB_ACTIONS=false
           git submodule update --init external/MaliBridge
           mkdir -p "$RUNNER_TEMP/kit" && tar -xf "$RUNNER_TEMP/artifact/kit.tar" -C "$RUNNER_TEMP/kit"
           ./gradlew --no-daemon --console=plain :app:compileDebugKotlin :app:processDebugMainManifest \
