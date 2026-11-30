@@ -254,7 +254,10 @@ the bench correlates it with the screencap timestamp) is the missing piece. Reso
   `golden/png`, 344 KB in all). It fails on any finding group not in `golden/known.json` (121 groups: every one a stand-in bug,
   such as IK stretch/softness, path tangent/proportional, `noRotationOrReflection`, screen blend, world-relative transform
   constraints, bounds of bounding boxes) and any frame not in `known_png.json` (19 frames). Then `nonspine/run.py`.
-  Run ids and times: see the issue comments and the final report of the squad.
+  CI runs: `46503868683` (cold scons cache: `core` 1 min, `engine` 16.5 min of which the engine build 15.4 min, the synthetic check 13 s,
+  the non-Spine scenes 14 s; green on the first run) and `46507755268` (warm cache, green). A negative control: the same
+  `check_synth.py` against the engine from before the Phrog fix exits 2 (8 new finding groups, 46 new frames), so the gate does
+  fail when the stand-in regresses (VERIFIED locally; CI itself has not been shown a failing change).
 - Nothing in either job reads game data. Goldens regenerate with `check_synth.py --update-golden` on the lab desktop.
 
 ## 8. What the tool cannot see
