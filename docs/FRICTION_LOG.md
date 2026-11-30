@@ -21,3 +21,8 @@ Notes on what slowed the work down, newest section last. Add a section per track
   delivers events; the test scene's analysis orders lines by time against the process steps instead.
 - **Machine load.** Three squads building Godot at once put the load average at 15 on 16 threads; a 6-job
   template build took 25 minutes.
+- **Cut off by a usage limit while waiting on CI (2026-11-28), resumed 2026-11-29.** The lost background job was
+  the watch on `native-engine-build.yml` run 46160141210 and Build APK run 46160150662; both had finished green,
+  but nothing recorded that, so the resumed run had to rediscover it from `gh run list`. A long CI wait should
+  leave a note (run ids and what they prove) in the lab request before it starts waiting. `gh run view --log` on
+  a 30-job run fails ("too many API requests"); use `--job <id>`.
