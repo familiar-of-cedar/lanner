@@ -1,0 +1,16 @@
+; Per-frame 2D polygon churn on our template (no game files): Spine stand-in skeletons, polygons that change every frame, static panels.
+config_version=5
+
+[application]
+config/name="PolyTest"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.5", "Mobile")
+
+[display]
+window/size/viewport_width=640
+window/size/viewport_height=480
+
+[rendering]
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+textures/canvas_textures/default_texture_filter=0

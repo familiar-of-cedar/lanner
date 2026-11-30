@@ -1191,6 +1191,16 @@ def engine_env(env, icu=None, system_icu=None):
     return env
 
 
+def experiment_engine_env(env):
+    """Experiment spine-pooled (DROIDDECK_EXP_SPINE_POOLED=1) turns on the engine's pooled 2D polygon buffers
+    (patches/canvas_poly_pool.py). A DROIDDECK_NATIVE_CANVAS_POLY_POOL already in the environment wins, so a test can
+    force either value."""
+    env = dict(env)
+    if env.get("DROIDDECK_EXP_SPINE_POOLED") == "1":
+        env.setdefault("DROIDDECK_NATIVE_CANVAS_POLY_POOL", "1")
+    return env
+
+
 def die_with_parent():
     """In the engine's child process: it gets SIGKILL if this wrapper dies (Linux prctl PR_SET_PDEATHSIG)."""
     try:
@@ -1896,7 +1906,7 @@ def main(argv=None):
                 log(f"ICU unavailable ({error}); .NET runs culture-invariant")
         if icu:
             log(f"ICU: {ICU['package']} from {icu} (app-local)")
-    env = dict(engine_env(os.environ, icu, system_icu))
+    env = experiment_engine_env(engine_env(os.environ, icu, system_icu))
     env["DROIDDECK_NATIVE_GAME"] = "1"  # the app's telemetry counts this process (memory, swap, faults) as the game's
     if a.command == "prestart":  # the Steam client may not be up yet: no Steam probe; the game waits at its first call
         try:

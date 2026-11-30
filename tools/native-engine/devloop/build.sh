@@ -4,6 +4,7 @@
 # CI still builds the arm64 mono template that the phone runs.
 #
 #   DEVLOOP_GODOT_SRC=<clean Godot 4.5.1 git checkout> tools/native-engine/devloop/build.sh
+#   DEVLOOP_JOBS=<n> limits the compile jobs (default: every core).
 #
 # Keeps a worktree of that checkout under DEVLOOP_WORK (default ~/.cache/droiddeck-devloop), resets the files the
 # patches touch, re-applies every patch from this repo and rebuilds. SCons hashes contents, so only what a change
@@ -26,6 +27,7 @@ python3 "$P/main_rendering_method_env.py" "$G" > /dev/null
 python3 "$P/logger_time_prefix.py" "$G" > /dev/null
 python3 "$P/x11_steam_game.py" "$G" > /dev/null
 python3 "$P/canvas_poly_batch.py" "$G" > /dev/null
+python3 "$P/canvas_poly_pool.py" "$G" > /dev/null
 python3 "$P/canvas_texture_slots.py" "$G" > /dev/null
 python3 "$P/canvas_quad_merge.py" "$G" > /dev/null
 python3 "$P/canvas_group_hoist.py" "$G" > /dev/null
@@ -35,7 +37,7 @@ python3 "$P/canvas_trace.py" "$G" > /dev/null
 export SCONS_CACHE=$W/scons-cache SCONS_CACHE_LIMIT=8192
 scons platform=linuxbsd arch=x86_64 target=template_release module_mono_enabled=no \
   custom_modules="$REPO/tools/native-engine/modules" debug_symbols=no linker=lld scu_build=yes \
-  opengl3=no wayland=no module_openxr_enabled=no -j"$(nproc)" 2>&1 | grep -E "error|Error|warning: unused|done building" || true
+  opengl3=no wayland=no module_openxr_enabled=no -j"${DEVLOOP_JOBS:-$(nproc)}" 2>&1 | grep -E "error|Error|warning: unused|done building" || true
 B=$G/bin/godot.linuxbsd.template_release.x86_64
 test -x "$B"
 echo "$B"

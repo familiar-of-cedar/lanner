@@ -70,7 +70,7 @@ static uint64_t now_ns(void) {
 
 #define COUNTERS(X) \
     X(frames) X(submits) X(command_buffers) X(draws) X(indirect_draws) X(dispatches) X(pipeline_binds) \
-    X(set_binds) X(push_constants) X(passes) X(barriers) X(copies) X(pipelines) X(allocations) \
+    X(set_binds) X(push_constants) X(passes) X(barriers) X(copies) X(pipelines) X(allocations) X(buffers_created) X(buffers_destroyed) \
     X(submit_ns) X(present_ns) X(acquire_ns) X(fence_ns) X(idle_ns) X(pipeline_ns) X(pace_ns)
 enum { 
 #define X(name) C_##name,
@@ -270,7 +270,7 @@ static void report(uint64_t now, const char *why) {
         "droiddeck-vkcount: %s %.1fs %llu frames %.1f fps | per frame: %.1f submits %.1f cmdbufs %.0f draws "
         "(%.0f indirect) %.1f dispatches %.0f pipeline-binds %.0f set-binds %.0f push-consts %.1f passes "
         "%.1f barriers %.1f copies | ms/frame: submit %.2f present %.2f acquire %.2f fence-wait %.2f idle %.2f pace %.2f "
-        "| pipelines %llu in %.0f ms, allocations %llu | memory %.1f MB live (%.1f MB host-visible, peak %.1f MB) "
+        "| pipelines %llu in %.0f ms, allocations %llu, buffers %.1f created %.1f destroyed per frame | memory %.1f MB live (%.1f MB host-visible, peak %.1f MB) "
         "in %llu allocations%s, bound %.1f MB in %llu images and %.1f MB in %llu buffers, "
         "BC textures %.1f MB -> %.1f MB decoded (%llu images)",
         why, seconds, (unsigned long long)snapshot[C_frames], snapshot[C_frames] / (seconds > 0 ? seconds : 1),
@@ -281,7 +281,8 @@ static void report(uint64_t now, const char *why) {
         snapshot[C_copies] / frames, snapshot[C_submit_ns] / 1e6 / frames, snapshot[C_present_ns] / 1e6 / frames,
         snapshot[C_acquire_ns] / 1e6 / frames, snapshot[C_fence_ns] / 1e6 / frames, snapshot[C_idle_ns] / 1e6 / frames,
         snapshot[C_pace_ns] / 1e6 / frames, (unsigned long long)snapshot[C_pipelines], snapshot[C_pipeline_ns] / 1e6,
-        (unsigned long long)snapshot[C_allocations], mem.live / 1048576.0, mem.host / 1048576.0,
+        (unsigned long long)snapshot[C_allocations], snapshot[C_buffers_created] / frames,
+        snapshot[C_buffers_destroyed] / frames, mem.live / 1048576.0, mem.host / 1048576.0,
         mem.peak / 1048576.0, (unsigned long long)mem.allocations, mem.untracked ? " (some untracked)" : "",
         mem.image / 1048576.0, (unsigned long long)mem.images, mem.buffer / 1048576.0, (unsigned long long)mem.buffers,
         mem.bc / 1048576.0, mem.bc_decoded / 1048576.0, (unsigned long long)mem.bc_images);
@@ -316,7 +317,7 @@ static void frame_done(void) {
     X(DestroyDevice) X(QueueSubmit) X(QueueSubmit2) X(QueueSubmit2KHR) X(QueuePresentKHR) \
     X(AcquireNextImageKHR) X(AcquireNextImage2KHR) X(WaitForFences) X(QueueWaitIdle) X(DeviceWaitIdle) \
     X(CreateGraphicsPipelines) X(CreateComputePipelines) X(AllocateMemory) X(FreeMemory) X(CreateImage) \
-    X(DestroyImage) X(DestroyBuffer) X(BindImageMemory) X(BindImageMemory2) X(BindImageMemory2KHR) \
+    X(DestroyImage) X(CreateBuffer) X(DestroyBuffer) X(BindImageMemory) X(BindImageMemory2) X(BindImageMemory2KHR) \
     X(BindBufferMemory) X(BindBufferMemory2) X(BindBufferMemory2KHR) X(GetImageMemoryRequirements) \
     X(GetBufferMemoryRequirements) \
     X(CmdDraw) X(CmdDrawIndexed) X(CmdDrawIndirect) X(CmdDrawIndexedIndirect) X(CmdDrawIndirectCount) \
@@ -711,8 +712,16 @@ static void VKAPI_CALL destroy_image(VkDevice device, VkImage image, const VkAll
     pthread_mutex_unlock(&mem_lock);
     if (next_) next_(device, image, allocator);
 }
+static VkResult VKAPI_CALL create_buffer(VkDevice device, const VkBufferCreateInfo *info, const VkAllocationCallbacks *allocator,
+                                         VkBuffer *buffer) {
+    NEXT(device, CreateBuffer);
+    if (!next_) return VK_ERROR_INITIALIZATION_FAILED;
+    bump(C_buffers_created);
+    return next_(device, info, allocator, buffer);
+}
 static void VKAPI_CALL destroy_buffer(VkDevice device, VkBuffer buffer, const VkAllocationCallbacks *allocator) {
     NEXT(device, DestroyBuffer);
+    bump(C_buffers_destroyed);
     pthread_mutex_lock(&mem_lock);
     unbind((uint64_t)buffer);
     pthread_mutex_unlock(&mem_lock);
@@ -961,6 +970,7 @@ static const struct hook { const char *name; PFN_vkVoidFunction function; } devi
     {"vkFreeMemory", (PFN_vkVoidFunction)free_memory},
     {"vkCreateImage", (PFN_vkVoidFunction)create_image},
     {"vkDestroyImage", (PFN_vkVoidFunction)destroy_image},
+    {"vkCreateBuffer", (PFN_vkVoidFunction)create_buffer},
     {"vkDestroyBuffer", (PFN_vkVoidFunction)destroy_buffer},
     {"vkBindImageMemory", (PFN_vkVoidFunction)bind_image},
     {"vkBindImageMemory2", (PFN_vkVoidFunction)bind_image2},

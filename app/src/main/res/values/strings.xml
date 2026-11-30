@@ -2178,6 +2178,8 @@
     <string name="exp_pad_idle_reports">Controller: with low latency on, Steam gets a report every millisecond only while the pad changes</string>
     <string name="exp_hints_idle">Game thread hints: read threads\' CPU time every 5 s while the game holds its pace</string>
     <string name="exp_zram_game_late">Memory: page out a running game\'s idle memory only under an eighth of memory available</string>
+    <string name="exp_spine_pooled">Native engine: 2D polygons (Spine skeletons, lines, shapes) share chunked graphics buffers instead of two new ones each, every frame</string>
+    <string name="exp_free_memory_late">Native launches: free memory once after the game\'s first frame, in the background, instead of before it (needs Free memory)</string>
     <string name="exp_pe_align">Memory: run games from a copy of the .exe that Wine maps instead of copying (uses disk space)</string>
     <string name="exp_fex_cache_keep">Startup: keep FEX\'s translated code when switching FEX builds</string>
     <string name="exp_fex_trim">Memory: idle game threads give back FEX\'s cached code and lookups</string>

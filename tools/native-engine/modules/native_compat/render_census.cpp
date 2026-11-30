@@ -38,6 +38,10 @@ uint32_t droiddeck_canvas_reorder_window();
 // Defined in the canvas renderer by patches/canvas_poly_batch.py: polygons drawn as batched triangles.
 uint32_t droiddeck_canvas_poly_take();
 uint32_t droiddeck_canvas_poly_max();
+// Defined in the canvas renderer by patches/canvas_poly_pool.py: polygons that shared buffers, and the ones that did not.
+bool droiddeck_canvas_poly_pool_on();
+void droiddeck_canvas_poly_pool_take(uint32_t *r_pooled, uint32_t *r_stock);
+uint32_t droiddeck_canvas_poly_pool_chunks();
 // Defined in the canvas renderer by patches/canvas_texture_slots.py: textures joined into a batch, descriptor sets made.
 uint32_t droiddeck_canvas_slots_max();
 uint32_t droiddeck_canvas_slots_take_joined();
@@ -230,6 +234,13 @@ std::string batch_reasons(uint32_t p_frames) {
 	snprintf(buf, sizeof(buf), " | polygon batching up to %u triangles: %.1f polygons batched per frame", droiddeck_canvas_poly_max(),
 			droiddeck_canvas_poly_take() * per);
 	out += buf;
+	{
+		uint32_t pooled = 0, stock = 0;
+		droiddeck_canvas_poly_pool_take(&pooled, &stock);
+		snprintf(buf, sizeof(buf), " | polygon pool %s: %.1f pooled and %.1f stock polygons per frame, %u chunks",
+				droiddeck_canvas_poly_pool_on() ? "on" : "off", pooled * per, stock * per, droiddeck_canvas_poly_pool_chunks());
+		out += buf;
+	}
 	snprintf(buf, sizeof(buf), " | texture slots %u: %.1f joins and %.1f batch descriptor sets made per frame", droiddeck_canvas_slots_max(),
 			droiddeck_canvas_slots_take_joined() * per, droiddeck_canvas_slots_take_sets() * per);
 	out += buf;

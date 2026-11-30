@@ -98,6 +98,12 @@ object Experiments {
     const val HINTS_IDLE = "hints-idle"
     /** zRAM: a running game's idle memory is paged out under an eighth of memory available, not a quarter. */
     const val ZRAM_GAME_LATE = "zram-game-late"
+    /** Native engine: 2D polygons (Spine skeletons, drawn lines and shapes) share chunked GPU buffers instead of making two per polygon every frame
+     *  (DROIDDECK_NATIVE_CANVAS_POLY_POOL, patches/canvas_poly_pool.py). Read at each game launch. */
+    const val SPINE_POOLED = "spine-pooled"
+    /** Native launches skip the free-memory step when memory is not short; with this on, the step runs once after the game's first frame
+     *  and a settling time, at background priority ([LateFreeMemory]). Needs free-memory. */
+    const val FREE_MEMORY_LATE = "free-memory-late"
 
     class Switch(val id: String, @StringRes val label: Int)
 
@@ -150,6 +156,8 @@ object Experiments {
         Switch(PAD_IDLE_REPORTS, R.string.exp_pad_idle_reports),
         Switch(HINTS_IDLE, R.string.exp_hints_idle),
         Switch(ZRAM_GAME_LATE, R.string.exp_zram_game_late),
+        Switch(SPINE_POOLED, R.string.exp_spine_pooled),
+        Switch(FREE_MEMORY_LATE, R.string.exp_free_memory_late),
     )
 
     /** At most one of each group is on. */
@@ -171,7 +179,7 @@ object Experiments {
         DXVK_ARM64EC, COMPOSITE_TIMING, DOTNET_R2R, FEX_CODE_BUFFER, FEX_SAMPLE, DOTNET_R2R_GENERICS, DOTNET_R2R_BUBBLE,
         FPS_30, WEBHELPER_TRIM, FEX_SMAPS, GODOT_VERBOSE, TEX_ASTC, TEX_HALF, FEX_TRIM,
         FEX_CACHE_KEEP, PE_ALIGN, VK_BLOCKS_64, NATIVE_R2R, GODOT_RENDER_THREAD, PRESENT_DMABUF, BRIDGE_DEFAULT,
-        PAD_IDLE_REPORTS, HINTS_IDLE, ZRAM_GAME_LATE)
+        PAD_IDLE_REPORTS, HINTS_IDLE, ZRAM_GAME_LATE, SPINE_POOLED, FREE_MEMORY_LATE)
 
     /** A fresh install and "Turn everything on": all but layer-fence (two-frames instead) and the frame cap. */
     val defaults = setOf(GODOT_RENDER, WARMUP, LAUNCH, COMPAT_QUIET, MEMORY, ADPF_ALL, TWO_FRAMES, ONE_LIMITER, NATIVE_HZ,

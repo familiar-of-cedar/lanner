@@ -83,9 +83,9 @@ same cards and enemy moves in the game's log: `identical` in the summary) and ne
 **Switch levels** (`benchlib.EXPERIMENT_LEVEL`, one entry per experiment in `Experiments.kt`, checked by a test):
 no experiment is re-read by a running game. *Game launch* (read by `droiddeck-game-env` at each launch):
 `native-engine`, `present-dmabuf`, `vk-count`, `vk-blocks-64`, `pe-align`, `godot-render`, `godot-render-thread`,
-`sched`, `fps-30`, `one-limiter`, `native-hz`, the `fex-*` and `dotnet-*` code switches, `tex-*`, `native-r2r`.
+`sched`, `fps-30`, `one-limiter`, `native-hz`, `spine-pooled`, the `fex-*` and `dotnet-*` code switches, `tex-*`, `native-r2r`.
 *Session* (read when the session starts): `pad-idle-reports`, `hints-idle`, `zram-game-late`, `bridge-default`,
-`two-frames`, `layer-fence`, `adpf-all`, `quick-tap`, `all`, `compat-quiet`, `memory`, `warmup`, `free-memory`,
+`free-memory-late`, `two-frames`, `layer-fence`, `adpf-all`, `quick-tap`, `all`, `compat-quiet`, `memory`, `warmup`, `free-memory`,
 `fex-kestrel`, `fex-stats`, `fex-sample`, `fex-smaps`, `hybris-index-session`, `composite-timing`; also the route
 buttons and every env line. An unknown switch counts as session-level.
 

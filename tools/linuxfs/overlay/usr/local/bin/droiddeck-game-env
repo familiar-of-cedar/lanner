@@ -86,7 +86,8 @@ EXPERIMENTS = ("godot-render", "warmup", "all", "compat-quiet", "memory", "adpf-
                "fex-sample", "dotnet-r2r-generics", "dotnet-r2r-bubble", "fps-30", "webhelper-trim",
                "fex-smaps", "godot-verbose", "tex-astc", "tex-half", "fex-trim",
                "fex-cache-keep", "pe-align", "vk-blocks-64", "native-r2r", "godot-render-thread",
-               "present-dmabuf", "bridge-default", "pad-idle-reports", "hints-idle", "zram-game-late")
+               "present-dmabuf", "bridge-default", "pad-idle-reports", "hints-idle", "zram-game-late",
+               "spine-pooled", "free-memory-late")
 
 
 FREE_MEMORY_WAIT_S = 15
@@ -145,7 +146,7 @@ def without_experiments(env):
 # Their effect is fixed when the session starts (the app, droiddeck-session and Steam's scripts); memory is split:
 # its game part follows the saved switches and its app part the session's.
 SESSION_EXPERIMENTS = ("all", "compat-quiet", "adpf-all", "two-frames", "layer-fence", "quick-tap",
-                       "hybris-index-session", "composite-timing", "pad-idle-reports", "hints-idle", "zram-game-late")
+                       "hybris-index-session", "composite-timing", "pad-idle-reports", "hints-idle", "zram-game-late", "free-memory-late")
 
 
 def test_experiments(env):

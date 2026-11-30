@@ -85,6 +85,8 @@ class ExperimentsTest {
             "pad-idle-reports" to "DROIDDECK_EXP_PAD_IDLE_REPORTS",
             "hints-idle" to "DROIDDECK_EXP_HINTS_IDLE",
             "zram-game-late" to "DROIDDECK_EXP_ZRAM_GAME_LATE",
+            "spine-pooled" to "DROIDDECK_EXP_SPINE_POOLED",
+            "free-memory-late" to "DROIDDECK_EXP_FREE_MEMORY_LATE",
         )
         assertEquals(expected.keys.toList(), Experiments.ids)
         assertEquals(Experiments.ids.toSet(), (Experiments.toggles + Experiments.present + Experiments.fexOrder).map { it.id }.toSet())

@@ -648,7 +648,7 @@ EXPERIMENT_LEVEL = {
     "godot-verbose": LAUNCH, "godot-render-thread": LAUNCH, "tex-astc": LAUNCH, "tex-half": LAUNCH,
     "fex-trim": LAUNCH, "fex-cache-keep": LAUNCH, "pe-align": LAUNCH, "vk-blocks-64": LAUNCH, "native-r2r": LAUNCH,
     "present-dmabuf": LAUNCH, "bridge-default": SESSION, "pad-idle-reports": SESSION, "hints-idle": SESSION,
-    "zram-game-late": SESSION,
+    "zram-game-late": SESSION, "spine-pooled": LAUNCH, "free-memory-late": SESSION,
 }
 # The route buttons and env lines (droiddeckctl env set) are read when the session starts; a pushed file
 # replaces something a game process has mapped, so it needs that process gone.

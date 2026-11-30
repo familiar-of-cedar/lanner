@@ -714,6 +714,13 @@ class NativeGodotTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             NG["icu_libs"](bad, str(self.root / "cache2"), opener)
 
+    def test_spine_pooled_switches_the_engines_polygon_pool_on_unless_set_by_hand(self):
+        self.assertEqual(NG["experiment_engine_env"]({"A": "1"}), {"A": "1"})
+        self.assertEqual(NG["experiment_engine_env"]({"DROIDDECK_EXP_SPINE_POOLED": "0"}), {"DROIDDECK_EXP_SPINE_POOLED": "0"})
+        self.assertEqual(NG["experiment_engine_env"]({"DROIDDECK_EXP_SPINE_POOLED": "1"})["DROIDDECK_NATIVE_CANVAS_POLY_POOL"], "1")
+        forced = NG["experiment_engine_env"]({"DROIDDECK_EXP_SPINE_POOLED": "1", "DROIDDECK_NATIVE_CANVAS_POLY_POOL": "0"})
+        self.assertEqual(forced["DROIDDECK_NATIVE_CANVAS_POLY_POOL"], "0")
+
     def test_engine_env_uses_app_local_icu_and_falls_back_to_invariant(self):
         env = NG["engine_env"]({"LD_LIBRARY_PATH": "/a"}, "/icu", system_icu="")
         self.assertEqual(NG["ICU"]["version"], env["DOTNET_SYSTEM_GLOBALIZATION_APPLOCALICU"])
@@ -1510,6 +1517,65 @@ class CanvasPolyBatchPatchTest(unittest.TestCase):
         self.assertIn("polygon: as triangles, texture", labels)
         out = reorder["patch_source"](out)
         self.assertLess(out.index("#define DROIDDECK_POLY_BATCH 1"), out.index("#ifdef DROIDDECK_POLY_BATCH"))
+
+
+class CanvasPolyPoolPatchTest(unittest.TestCase):
+    """Polygons share chunked buffers (off unless DROIDDECK_NATIVE_CANVAS_POLY_POOL=1): request_polygon takes room
+    in a chunk and builds its arrays with offsets, free_polygon only releases it, and every anchor must be found."""
+
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def module(self):
+        return runpy.run_path(str(self.ROOT / "tools/native-engine/patches/canvas_poly_pool.py"))
+
+    def source(self, mod):
+        return ("int a;\n" + mod["DESTRUCTOR"] + "}\n" + mod["REQUEST"] + "int x) {\n" + mod["CREATE"] + "	array();\n" +
+                mod["CREATED"] + "}\n" + "void f() {\n" + mod["FREE_ARRAYS"] + "}\n")
+
+    def test_wired_into_request_free_and_destructor(self):
+        mod = self.module()
+        out = mod["patch_source"](self.source(mod))
+        self.assertLess(out.index("struct DroiddeckPolyChunk"), out.index(mod["REQUEST"]))
+        request = out[out.index(mod["REQUEST"]):]
+        self.assertLess(request.index("droiddeck_poly_pool_alloc(polygon_buffer, p_indices, p_count, pool_slot)"), request.index("} else {"))
+        self.assertLess(request.index("} else {"), request.index("pb.vertex_buffer = RD::get_singleton()->vertex_buffer_create"))
+        self.assertLess(request.index("array();"), request.index("	}\n	pb.vertex_format_id = vertex_id;"))
+        self.assertIn("droiddeck_poly_slots.insert(id, pool_slot);", request)
+        self.assertIn("vertex_array_create(p_points.size(), vertex_id, buffers, offsets)", request)
+        self.assertIn("index_array_create(pool_slot.index_buffer, pool_slot.index_first, p_count)", request)
+        self.assertIn("if (pb.vertex_buffer.is_valid()) {", out)
+        self.assertIn("droiddeck_poly_pool_release(p_polygon);", out)
+        self.assertIn("droiddeck_poly_pool_free_all();", out[out.index(mod["DESTRUCTOR"]):])
+        self.assertIn("DROIDDECK_NATIVE_CANVAS_POLY_POOL", out)
+
+    def test_a_chunk_is_reused_only_after_the_frame_delay_and_the_pool_has_a_cap(self):
+        out = self.module()["patch_source"](self.source(self.module()))
+        self.assertIn("rd->get_frame_delay()) + 2", out)
+        self.assertIn("frame >= c.idle_since + wait", out)
+        self.assertIn("DROIDDECK_POLY_POOL_MAX_CHUNKS = 64", out)
+        self.assertIn("p_units > p_pool.capacity / 2", out)
+
+    def test_every_anchor_is_needed(self):
+        mod = self.module()
+        for name in ("DESTRUCTOR", "CREATE", "CREATED", "FREE_ARRAYS", "REQUEST"):
+            with self.assertRaises(SystemExit, msg=name):
+                mod["patch_source"](self.source(mod).replace(mod[name], "", 1))
+        with self.assertRaises(SystemExit):
+            mod["patch_source"](self.source(mod) + mod["FREE_ARRAYS"])
+
+    def test_applies_to_godot_with_or_without_poly_batch_first(self):
+        godot = os.environ.get("DROIDDECK_GODOT_SRC")
+        if not godot:
+            self.skipTest("DROIDDECK_GODOT_SRC not set")
+        mod = self.module()
+        batch = runpy.run_path(str(self.ROOT / "tools/native-engine/patches/canvas_poly_batch.py"))
+        real = (Path(godot) / "servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp").read_text()
+        a = batch["patch_source"](mod["patch_source"](real))
+        b = mod["patch_source"](batch["patch_source"](real))
+        for out in (a, b):
+            self.assertIn("droiddeck_poly_pool_alloc(polygon_buffer", out)
+            self.assertIn("droiddeck_poly_remember(id,", out)
+            self.assertEqual(out.count("droiddeck_poly_slots.insert(id, pool_slot);"), 1)
 
 
 class CanvasTextureSlotsPatchTest(unittest.TestCase):
