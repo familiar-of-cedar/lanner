@@ -17,6 +17,7 @@ on:
       - 'app/src/main/java/com/droiddeck/launcher/direct/**'
       - 'app/src/test/java/com/droiddeck/launcher/direct/**'
       - 'app/build.gradle'
+      - 'tools/direct/steam/fetch-steamworks-net.sh'
       - '.github/workflows/direct-engine-build.yml'
 
 permissions:
@@ -117,17 +118,26 @@ jobs:
           export GITHUB_ACTIONS=false
           git submodule update --init external/MaliBridge
           mkdir -p "$RUNNER_TEMP/kit" && tar -xf "$RUNNER_TEMP/artifact/kit.tar" -C "$RUNNER_TEMP/kit"
-          ./gradlew --no-daemon --console=plain :app:compileDebugKotlin :app:processDebugMainManifest \
+          sh tools/direct/steam/fetch-steamworks-net.sh "$RUNNER_TEMP/swnet"
+          ./gradlew --no-daemon --console=plain :app:compileDebugKotlin :app:processDebugMainManifest :app:mergeDebugAssets \
             -PdirectEngineAar="$RUNNER_TEMP/artifact/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/kit" \
-            -PndkVersion="$NDK_VERSION" > "$RUNNER_TEMP/host-compile.log" 2>&1 \
+            -PdirectSteamworksNetDir="$RUNNER_TEMP/swnet" -PndkVersion="$NDK_VERSION" > "$RUNNER_TEMP/host-compile.log" 2>&1 \
             || { grep -v '^w: ' "$RUNNER_TEMP/host-compile.log" | tail -80; exit 1; }
           tail -5 "$RUNNER_TEMP/host-compile.log"
           M=$(find app/build/intermediates -name AndroidManifest.xml -path '*merged_manifest*' | head -1)
           grep -q 'com.droiddeck.launcher.direct.DirectEngineActivity' "$M"
+          # Third-party Steamworks.NET (MIT): the Linux build, its licence and the manifest are assets of a Direct build ...
+          A=$(find app/build/intermediates -type d -name 'direct' -path '*mergeDebugAssets*' | head -1)/managed
+          ls -la "$A"; test -s "$A/Steamworks.NET.dll"; test -s "$A/Steamworks.NET.LICENSE.txt"; grep -q '"release":"2024.8.0"' "$A/managed.json"
+          grep -q "$(sha256sum "$A/Steamworks.NET.dll" | cut -d' ' -f1)" "$A/managed.json"
           ./gradlew --no-daemon --console=plain :app:testDebugUnitTest --tests 'com.droiddeck.launcher.direct.*' \
             --tests 'com.droiddeck.launcher.session.ExperimentsTest' > "$RUNNER_TEMP/host-test.log" 2>&1 \
             || { grep -v '^w: ' "$RUNNER_TEMP/host-test.log" | tail -80; exit 1; }
           tail -5 "$RUNNER_TEMP/host-test.log"
+          # ... and a plain build (no engine properties) compiled and tested above carries none of it.
+          ./gradlew --no-daemon --console=plain :app:mergeDebugAssets > "$RUNNER_TEMP/plain-assets.log" 2>&1 || { tail -40 "$RUNNER_TEMP/plain-assets.log"; exit 1; }
+          test -z "$(find app/build/intermediates -path '*mergeDebugAssets*' \( -name 'Steamworks*' -o -name managed.json \))"
+          grep -q 'DIRECT_STEAMWORKS_NET_SHA256 = ""' app/build/generated/source/buildConfig/debug/com/droiddeck/launcher/BuildConfig.java
 
 
   desktop:

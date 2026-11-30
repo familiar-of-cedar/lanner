@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
 import android.widget.TextView
+import com.droiddeck.launcher.BuildConfig
 import java.io.File
 import java.util.zip.ZipInputStream
 
@@ -56,9 +57,14 @@ class DirectLaunchActivity : Activity() {
             unpackKit(plan.paths.kit)
             for (dir in listOf(plan.paths.logs, plan.paths.cache, plan.userDir)) dir.mkdirs()
             val natives = plan.paths.native.listFiles { f -> f.isFile && f.name.endsWith(".so") }.orEmpty().map { it to it.name }
+            // The Linux Steamworks.NET the APK carries goes in first (replacing any file there), checked against the build's sha256.
+            val pinned = DirectManaged.Pinned(BuildConfig.DIRECT_STEAMWORKS_NET_RELEASE, BuildConfig.DIRECT_STEAMWORKS_NET_SHA256)
+            DirectManaged.install({ assets.open(it) }, plan.paths.managed, pinned)
             val managed = plan.paths.managed.listFiles { f -> f.isFile && f.name.endsWith(".dll") }.orEmpty().map { it to it.name }
             val report = DirectCompose.compose(plan.game.installDir, plan.paths.kit, plan.paths.dotnet,
                 aot = plan.paths.aot.takeIf { it.isDirectory }, natives = natives, managed = managed)
+            DirectManaged.verify(plan.paths.managed, File(plan.paths.dotnet, DirectManaged.ASSEMBLY), pinned)
+                ?.let { throw IllegalStateException(it) }
             val binds = DirectCompose.steamBinding(File(plan.paths.dotnet, "Steamworks.NET.dll"))
             if (binds != null && natives.none { it.second == "lib$binds.so" }) {
                 throw IllegalStateException("The game's Steamworks.NET.dll binds $binds but ${plan.paths.native} has no lib$binds.so " +

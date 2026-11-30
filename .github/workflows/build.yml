@@ -580,7 +580,9 @@ jobs:
           direct=()
           if [ -f "$RUNNER_TEMP/direct-engine/godot-lib.template_release.aar" ]; then
             ( cd "$RUNNER_TEMP/direct-engine" && sha256sum -c SHA256SUMS && mkdir -p kit && tar -xf kit.tar -C kit )
-            direct=(-PdirectEngineAar="$RUNNER_TEMP/direct-engine/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/direct-engine/kit")
+            # Third-party Steamworks.NET (MIT): the pinned Linux build + licence go in as assets, only in a Direct build.
+            sh tools/direct/steam/fetch-steamworks-net.sh "$RUNNER_TEMP/swnet"
+            direct=(-PdirectEngineAar="$RUNNER_TEMP/direct-engine/godot-lib.template_release.aar" -PdirectKitDir="$RUNNER_TEMP/direct-engine/kit" -PdirectSteamworksNetDir="$RUNNER_TEMP/swnet")
             echo "Direct engine included: $(cat "$RUNNER_TEMP/direct-engine/VERSION")"
           fi
           ./gradlew assembleRelease --console=plain -PndkVersion="$NDK_VERSION" "${direct[@]}" 2>&1 | tee /tmp/build.log

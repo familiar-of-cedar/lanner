@@ -1,0 +1,13 @@
+Steamworks.NET 2024.8.0 (OSX-Linux-x64 managed build)
+Copyright (c) 2013-2022 Riley Labrecque, MIT licence (LICENSE in this folder, the same text as the release's LICENSE.txt)
+https://github.com/rlabrecque/Steamworks.NET
+
+Used only by Lanner Direct (docs/direct/steam-2.md): in a build that includes the Direct engine, the APK carries the
+release's Linux Steamworks.NET.dll unmodified as assets/direct/managed/Steamworks.NET.dll, with the licence text beside
+it as Steamworks.NET.LICENSE.txt and a manifest (managed.json: release tag and sha256). At launch it is copied to
+<files>/direct/managed/<appid>/ and replaces the game's own Steamworks.NET.dll in the Direct launch folder. A build without
+the Direct engine does not contain it.
+
+It is a third-party library, not game code. The file is not committed to this repository: tools/direct/steam/fetch-steamworks-net.sh
+downloads the release zip (pinned sha256 08094d13...f758c), extracts only the two managed assemblies and the licence
+(the zip's Valve libraries are not extracted), and checks the Linux assembly's sha256 (7ea3fb92...bfcbfc).

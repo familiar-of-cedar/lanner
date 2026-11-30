@@ -105,6 +105,28 @@ if (directEngine) {
     def appNdkMajor = ((project.findProperty('ndkVersion') ?: '27.3.13750724').toString().tokenize('.')[0]) as int
     if (appNdkMajor < 28) throw new GradleException("a Direct build needs -PndkVersion=28.1.13356709 or newer (got NDK ${appNdkMajor})")
 }
+// The Linux build of Steamworks.NET (MIT, third party, not game code) that Direct composes into the launch folder in place
+// of the game's Windows one (docs/direct/steam-2.md). Fetched by tools/direct/steam/fetch-steamworks-net.sh into a folder
+// that is handed in with -PdirectSteamworksNetDir=<folder> and travels in the APK as assets/direct/managed/ together with
+// its licence and a manifest; only a Direct build gets it. The release tag and the file's sha256 are also baked into
+// BuildConfig (empty without the engine) so the host's compose-time check compares against the code, not only the asset.
+def directSwNetDir = project.findProperty('directSteamworksNetDir')?.toString()
+def directSwNetRelease = ''
+def directSwNetSha256 = ''
+if (directEngine) {
+    if (directSwNetDir == null) throw new GradleException("a Direct build needs -PdirectSteamworksNetDir=<folder from tools/direct/steam/fetch-steamworks-net.sh>")
+    def swDll = file("${directSwNetDir}/linux-x64/Steamworks.NET.dll")
+    if (!swDll.isFile() || !file("${directSwNetDir}/LICENSE.txt").isFile() || !file("${directSwNetDir}/steamworks-net.json").isFile()) {
+        throw new GradleException("directSteamworksNetDir ${directSwNetDir} lacks linux-x64/Steamworks.NET.dll, LICENSE.txt or steamworks-net.json")
+    }
+    def swJson = new groovy.json.JsonSlurper().parse(file("${directSwNetDir}/steamworks-net.json"))
+    def swDigest = java.security.MessageDigest.getInstance('SHA-256')
+    swDll.withInputStream { ins -> byte[] buf = new byte[65536]; int n; while ((n = ins.read(buf)) > 0) swDigest.update(buf, 0, n) }
+    def swActual = swDigest.digest().encodeHex().toString()
+    if (swActual != swJson.linux_dll_sha256) throw new GradleException("${swDll} has sha256 ${swActual}, steamworks-net.json records ${swJson.linux_dll_sha256}")
+    directSwNetRelease = swJson.release.toString()
+    directSwNetSha256 = swActual
+}
 android {
     namespace 'com.droiddeck.launcher'
     compileSdk 34
@@ -128,6 +150,8 @@ android {
         // Read back from a downloaded APK by the self-updater; the prefixes keep aapt from storing them as numbers.
         manifestPlaceholders = [kestrelCommit: "sha:${sourceCommit}".toString(), kestrelCommitTime: "t:${commitTime}".toString()]
         resValue 'bool', 'direct_engine_present', directEngine ? 'true' : 'false'
+        buildConfigField "String", "DIRECT_STEAMWORKS_NET_RELEASE", "\"${directSwNetRelease}\""
+        buildConfigField "String", "DIRECT_STEAMWORKS_NET_SHA256", "\"${directSwNetSha256}\""
         buildConfigField "String", "SGDB_API_KEY", "\"${System.getenv("SGDB_API_KEY") ?: project.findProperty("sgdbApiKey") ?: ""}\""
         addonPacks.each { name, pack ->
             buildConfigField "String", "PACK_${name.toUpperCase()}_SHA256", "\"${pack.sha256}\""
@@ -344,8 +368,19 @@ if (directEngine) {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
+    // assets/direct/managed/: Steamworks.NET.dll (Linux build), its MIT licence and managed.json (release tag + sha256).
+    def directManagedAssets = tasks.register('directManagedAssets', Copy) {
+        from("${directSwNetDir}/linux-x64/Steamworks.NET.dll")
+        from("${directSwNetDir}/LICENSE.txt") { rename { 'Steamworks.NET.LICENSE.txt' } }
+        into(layout.buildDirectory.dir('directAssets/direct/managed'))
+        doLast {
+            new File(destinationDir, 'managed.json').text = groovy.json.JsonOutput.toJson([
+                    assembly: 'Steamworks.NET.dll', release: directSwNetRelease, sha256: directSwNetSha256,
+                    license: 'Steamworks.NET.LICENSE.txt', source: 'https://github.com/rlabrecque/Steamworks.NET'])
+        }
+    }
     android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('directAssets'))
-    tasks.named('preBuild').configure { dependsOn(directKitZip) }
+    tasks.named('preBuild').configure { dependsOn(directKitZip, directManagedAssets) }
 }
 
 dependencies {
