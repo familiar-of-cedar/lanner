@@ -89,31 +89,32 @@ import androidx.compose.foundation.layout.fillMaxWidth
 
 
 @Composable
-fun HudText(text: String, color: String = "mint", opacity: Int = 70) {
-    if (text.isEmpty()) return
+fun HudText(text: String, color: String = "mint", opacity: Int = 70, below: @Composable () -> Unit = {}) {
     val accent = hudInk(color)
     val wash = (opacity.coerceIn(30, 100) / 100f)
     val ink = accent.copy(alpha = (0.5f + wash * 0.5f).coerceIn(0.62f, 1f))
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
-        Column(
-            horizontalAlignment = Alignment.End,
-            modifier = Modifier
-                .padding(12.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(accent.copy(alpha = wash * 0.28f), Color.Black.copy(alpha = wash * 0.72f)),
-                    ),
-                    RoundedCornerShape(8.dp),
+        Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(12.dp)) {
+            if (text.isNotEmpty()) Column(
+                horizontalAlignment = Alignment.End,
+                modifier = Modifier.testTag("session-hud")
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(accent.copy(alpha = wash * 0.28f), Color.Black.copy(alpha = wash * 0.72f)),
+                        ),
+                        RoundedCornerShape(8.dp),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = ink,
+                    textAlign = TextAlign.End,
                 )
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-        ) {
-            Text(
-                text,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                color = ink,
-                textAlign = TextAlign.End,
-            )
+            }
+            below()
         }
     }
 }

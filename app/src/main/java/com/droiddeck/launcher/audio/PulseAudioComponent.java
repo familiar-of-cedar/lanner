@@ -60,6 +60,44 @@ public class PulseAudioComponent extends SessionPart {
         this.silent = silent;
     }
 
+    /**
+     * Turns game sound on in a running session that started silent: loads the real sink (DirectAudio, then the
+     * plain AAudio sink), makes it the default and moves the streams already playing onto it. Blocks on pactl;
+     * call it off the main thread. True when audio now reaches Android output (also when it already did).
+     */
+    public boolean enableSound() {
+        if (!silent) return true;
+        if (pid <= 1) return false;
+        String sink = null;
+        if (pactl("load-module", "module-directaudio-native-sink", "sink_name=DirectAudio", "performance_mode=1",
+                "adaptive=1", "decay=0", "limiter=1", "watchdog=1", "volume=1.0", "control_dir=" + deviceControls) != null) {
+            sink = "DirectAudio";
+        } else if (pactl("load-module", "module-aaudio-sink", "sink_name=AAudioSink",
+                "performance_mode=0", "adaptive=1", "volume=1.0", "control_dir=" + deviceControls) != null) {
+            sink = "AAudioSink";
+        }
+        if (sink == null || pactl("set-default-sink", sink) == null) {
+            Log.w(TAG, "enableSound: the real sink did not load; staying silent until the next launch");
+            return false;
+        }
+        String inputs = pactl("list", "short", "sink-inputs");
+        for (String id : sinkInputIds(inputs)) pactl("move-sink-input", id, sink);
+        silent = false;
+        Log.i(TAG, "enableSound: " + sink + " is the default sink; moved " + sinkInputIds(inputs).size() + " running stream(s)");
+        return true;
+    }
+
+    /** The stream indexes in `pactl list short sink-inputs` output (first tab-separated column of each line). */
+    static java.util.List<String> sinkInputIds(String shortList) {
+        ArrayList<String> ids = new ArrayList<>();
+        if (shortList == null) return ids;
+        for (String line : shortList.split("\n")) {
+            String id = line.split("\t", 2)[0].trim();
+            if (!id.isEmpty() && id.chars().allMatch(Character::isDigit)) ids.add(id);
+        }
+        return ids;
+    }
+
     public void setLogFile(File file) {
         this.logFile = file;
     }

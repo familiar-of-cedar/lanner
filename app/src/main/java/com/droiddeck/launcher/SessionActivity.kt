@@ -813,7 +813,10 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
                 CursorOverlay({ cursorPos }, cursorVisible && (!uiPointer || onlyPcKeyboardOpen()) && !bottomOutputActive,
                     resources.displayMetrics.density,
                     cursorImage, cursorHotX, cursorHotY, cursorImageScale)
-                if (memoryHud.text.isNotEmpty()) HudText(memoryHud.text, hudColor, hudOpacity)
+                if (memoryHud.text.isNotEmpty() || (soundIndicatorShown && !loading.visible && !bottomOutputActive))
+                    HudText(memoryHud.text, hudColor, hudOpacity) {
+                        if (!loading.visible && !bottomOutputActive) com.droiddeck.launcher.ui.SoundIndicator(soundIndicatorShown) { enableGameSound() }
+                    }
                 if (bottomOutputActive && !loading.visible) SwappedTopPanel()
                 if (loading.visible) LoadingOverlay(
                     loading.step, loading.percent, loading.elapsed, "", loading.ended,
@@ -869,11 +872,6 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                 }
                 com.droiddeck.launcher.ui.GestureFeedback(recognizedGesture)
-                if (!loading.visible && !bottomOutputActive) com.droiddeck.launcher.ui.SoundIndicator(soundIndicatorShown) {
-                    val wasOff = !SessionPrefs.gameSound(this@SessionActivity)
-                    com.droiddeck.launcher.session.SoundIndicator.enable(this@SessionActivity)
-                    if (wasOff) Toast.makeText(this@SessionActivity, R.string.sound_on_next_launch, Toast.LENGTH_SHORT).show()
-                }
                 if (inputSettingsOpen) com.droiddeck.launcher.ui.InputSettingsDialog(
                     onBack = { inputSettingsOpen = false; secondScreenPresentation?.refreshControls() },
                     onChanged = {
@@ -3985,6 +3983,14 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.startActivityForResult(intent, requestCode, options)
     }
 
+
+    private fun enableGameSound() {
+        val wasOff = !SessionPrefs.gameSound(this)
+        com.droiddeck.launcher.session.SoundIndicator.enable(this)
+        if (wasOff) SessionService.enableGameSound(this) { live ->
+            if (!live) Toast.makeText(this, R.string.sound_on_next_launch, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private fun refreshSoundIndicator() {
         soundIndicatorShown = com.droiddeck.launcher.session.SoundIndicator.visible(

@@ -1128,6 +1128,7 @@ class SessionService : Service() {
         val audioLog = File(sessionDir, "audio.log")
         val pulse = PulseAudioComponent(this, micFifo?.absolutePath)
         pulse.setSilent(!gameSound)
+        livePulse = pulse
         pulse.setLogFile(audioLog)
         pulse.attach(this)
         guest.add("PULSE_SERVER=unix:" + pulse.socket().absolutePath)
@@ -2583,6 +2584,18 @@ class SessionService : Service() {
         private const val GAME_TU_DEBUG = "DROIDDECK_GAME_TU_DEBUG"
         private const val LEGACY_ENV_SWITCH = "Download/droiddeck-env"
         private const val ENV_SWITCH_NAME = "droiddeck-env"
+
+        @Volatile private var livePulse: PulseAudioComponent? = null
+
+        /** Makes a running silent session audible; [done] gets true when audio now plays, false when only the next launch will. Runs off the main thread, [done] on it. */
+        fun enableGameSound(context: Context, done: (Boolean) -> Unit) {
+            val pulse = livePulse.takeIf { SessionState.running }
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            Thread({
+                val live = runCatching { pulse?.enableSound() == true }.getOrDefault(false)
+                main.post { done(live) }
+            }, "enable-game-sound").start()
+        }
 
         fun envSwitchFile(context: Context): File? =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
