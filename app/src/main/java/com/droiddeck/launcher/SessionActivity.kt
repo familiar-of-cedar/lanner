@@ -140,6 +140,8 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private lateinit var pip: com.droiddeck.launcher.session.SessionPipController
     private var pipUi by mutableStateOf(false)
+    private var soundIndicatorShown by mutableStateOf(false)
+    private var stopSoundWatch: (() -> Unit)? = null
     private var pipAutoEnter by mutableStateOf(false)
     private var unfoldedControls by mutableStateOf(false)
     private var unfoldedControlsWithController by mutableStateOf(false)
@@ -867,6 +869,11 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                 }
                 com.droiddeck.launcher.ui.GestureFeedback(recognizedGesture)
+                if (!loading.visible && !bottomOutputActive) com.droiddeck.launcher.ui.SoundIndicator(soundIndicatorShown) {
+                    val wasOff = !SessionPrefs.gameSound(this@SessionActivity)
+                    com.droiddeck.launcher.session.SoundIndicator.enable(this@SessionActivity)
+                    if (wasOff) Toast.makeText(this@SessionActivity, R.string.sound_on_next_launch, Toast.LENGTH_SHORT).show()
+                }
                 if (inputSettingsOpen) com.droiddeck.launcher.ui.InputSettingsDialog(
                     onBack = { inputSettingsOpen = false; secondScreenPresentation?.refreshControls() },
                     onChanged = {
@@ -3979,6 +3986,11 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
 
+    private fun refreshSoundIndicator() {
+        soundIndicatorShown = com.droiddeck.launcher.session.SoundIndicator.visible(
+            SessionPrefs.gameSound(this), com.droiddeck.launcher.session.SoundIndicator.volume(this))
+    }
+
     override fun onStart() {
         super.onStart()
         if (runtimeRemovalBlocked) return
@@ -3990,6 +4002,8 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
         for (name in arrayOf("peak_refresh_rate", "min_refresh_rate")) {
             contentResolver.registerContentObserver(android.provider.Settings.System.getUriFor(name), false, refreshSettingObserver)
         }
+        stopSoundWatch = com.droiddeck.launcher.session.SoundIndicator.watch(this, ::refreshSoundIndicator)
+        refreshSoundIndicator()
         reconcileDock(shownOnDisplayId)
         settleDualScreenControls()
         refreshSecondScreenDisplays()
@@ -4008,6 +4022,8 @@ class SessionActivity : ComponentActivity(), SurfaceHolder.Callback {
         displayManager.unregisterDisplayListener(displayListener)
         com.droiddeck.launcher.input.DualScreen.unwatchTaken(bottomScreenListener)
         contentResolver.unregisterContentObserver(refreshSettingObserver)
+        stopSoundWatch?.invoke()
+        stopSoundWatch = null
         if (!screenIsOff()) closeSecondScreen(reset = false)
         startedScreens = (startedScreens - 1).coerceAtLeast(0)
         updateBottomGame()

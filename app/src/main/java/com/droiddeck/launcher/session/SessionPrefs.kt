@@ -1,6 +1,7 @@
 package com.droiddeck.launcher.session
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import androidx.annotation.StringRes
 import com.droiddeck.launcher.R
@@ -530,6 +531,14 @@ object SessionPrefs {
 
     fun setGameSound(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("gameSound", on).apply()
+    }
+
+    /** Calls [onChange] when the game sound setting is written; the returned function stops watching. */
+    fun watchGameSound(context: Context, onChange: () -> Unit): () -> Unit {
+        val prefs = prefs(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == "gameSound") onChange() }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     fun setDirectAudio(context: Context, on: Boolean) {
