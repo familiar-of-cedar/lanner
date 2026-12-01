@@ -94,7 +94,7 @@ fun HudText(text: String, color: String = "mint", opacity: Int = 70, below: @Com
     val wash = (opacity.coerceIn(30, 100) / 100f)
     val ink = accent.copy(alpha = (0.5f + wash * 0.5f).coerceIn(0.62f, 1f))
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
-        Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(12.dp)) {
+        Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = if (text.isEmpty()) 0.dp else 12.dp)) {
             if (text.isNotEmpty()) Column(
                 horizontalAlignment = Alignment.End,
                 modifier = Modifier.testTag("session-hud")
@@ -114,6 +114,7 @@ fun HudText(text: String, color: String = "mint", opacity: Int = 70, below: @Com
                     textAlign = TextAlign.End,
                 )
             }
+            if (text.isNotEmpty()) androidx.compose.foundation.layout.Spacer(Modifier.height(6.dp))
             below()
         }
     }

@@ -36,6 +36,6 @@ class SoundIndicatorLayoutTest {
     @Test @Config(qualifiers = "w640dp-h360dp-land") fun withoutHudTheIndicatorStaysInTheCorner() {
         compose.setContent { HudText("") { SoundIndicator(true) {} } }
         val icon = compose.onNodeWithTag("session-muted-indicator").getUnclippedBoundsInRoot()
-        assertTrue(icon.right.value <= 640f - 12f + 0.5f && icon.top.value <= 12f + 6f + 0.5f)
+        assertTrue(icon.right.value <= 640f - 12f + 0.5f && icon.top.value <= 0.5f && (icon.right - icon.left).value >= 36f && (icon.bottom - icon.top).value >= 36f)
     }
 }
